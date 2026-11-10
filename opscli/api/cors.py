@@ -12,6 +12,11 @@ LOCAL_PROTOTYPE_ORIGINS = (
     "http://127.0.0.1:4174",
     "http://localhost:4174",
 )
+# 正式 Web 应用通过跨域 REST 请求复用浏览器登录 Cookie。
+WEB_APP_ORIGINS = (
+    "https://ops.xenkee.com",
+)
+CORS_ALLOWED_ORIGINS = LOCAL_PROTOTYPE_ORIGINS + WEB_APP_ORIGINS
 PRIVATE_LAN_PROTOTYPE_ORIGIN = (
     r"^http://(?:"
     r"10(?:\.\d{1,3}){3}|"
@@ -23,8 +28,8 @@ _PRIVATE_LAN_PROTOTYPE_ORIGIN_PATTERN = re.compile(PRIVATE_LAN_PROTOTYPE_ORIGIN)
 
 
 def is_allowed_prototype_origin(origin: str) -> bool:
-    """判断 Origin 是否属于本机或私有局域网中的 JSON Lens 原型。"""
-    return origin in LOCAL_PROTOTYPE_ORIGINS or bool(
+    """判断 Origin 是否属于受信 Web 应用、本机原型或私有局域网原型。"""
+    return origin in CORS_ALLOWED_ORIGINS or bool(
         _PRIVATE_LAN_PROTOTYPE_ORIGIN_PATTERN.fullmatch(origin)
     )
 
@@ -42,5 +47,6 @@ def cors_headers_for_scope(scope: Scope) -> list[tuple[bytes, bytes]]:
         return []
     return [
         (b"access-control-allow-origin", origin_bytes),
+        (b"access-control-allow-credentials", b"true"),
         (b"vary", b"Origin"),
     ]

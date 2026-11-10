@@ -20,7 +20,7 @@ opscli 服务端以 `opscli-mcp` 为唯一对外 HTTP 入口：REST API 与 MCP 
 | 端点范围 | query、Keepa、西柚、SellerSprite、认证与健康检查；以 `/openapi.json` 为准 |
 | 鉴权 | REST：AppHub viewer/session；MCP：API Key，见 §2 |
 | OpenAPI | `/docs`（Swagger UI）、`/openapi.json` |
-| CORS | 本地原型 4173/4174 与受限私有网段来源，支持凭据 Cookie，方法 GET/POST/OPTIONS |
+| CORS | `https://ops.xenkee.com`、本地原型 4173/4174 与受限私有网段来源，支持凭据 Cookie，方法 GET/POST/OPTIONS |
 
 ### 1.2 服务形态边界
 
@@ -141,7 +141,7 @@ SellerSprite REST 由通用服务代理到 Collector。Collector 显式信任通
 1. **凭证保管**：REST Token、Session 与 Cookie 不得进入日志、业务请求体或前端打包产物；MCP API Key 继续按既有密钥规范保管。
 2. **传输安全**：生产部署必须在 HTTPS 反向代理之后；浏览器 Cookie 应由 AppHub 域策略控制。
 3. **Collector 网络隔离**：Collector 的 MCP 端口只能由通用 opscli MCP 访问，禁止浏览器、普通客户端或公网直连；网络策略是可信上游身份头的安全边界。
-4. **CORS**：服务端仅放行本地原型来源；生产前端必须同域或经部署层代理，**不得**依赖放宽 CORS。
+4. **CORS**：服务端仅放行明确登记的 Web 应用来源、本地原型来源和受限私有网段；其他生产前端必须同域或经部署层代理，**不得**依赖放宽 CORS。
 5. **身份来源**：viewer Header 只能由受信 AppHub 宿主或同等网关注入；对公网不得允许任意客户端自报 `X-User-*`。
 6. **最小部署**：`--host 0.0.0.0` 仅应在容器/内网使用；公网必须经 AppHub/受信网关，并关闭 local fallback。
 

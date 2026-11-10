@@ -406,6 +406,67 @@ def test_mcp_server_allows_local_prototype_cors_preflight():
     assert "POST" in response.headers["access-control-allow-methods"]
 
 
+def test_mcp_server_allows_deployed_web_app_cors_preflight_with_credentials():
+    """部署的 Web 应用来源应通过 Keepa REST 预检并允许 Cookie。"""
+    from opscli.mcp.server import _build_dual_endpoint_app
+
+    app = _build_dual_endpoint_app(api_key="test-api-key")
+    response = TestClient(app).options(
+        "/api/v1/keepa/run",
+        headers={
+            "Origin": "https://ops.xenkee.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "https://ops.xenkee.com"
+    assert response.headers["access-control-allow-credentials"] == "true"
+    assert "POST" in response.headers["access-control-allow-methods"]
+
+
+def test_mcp_server_adds_credentials_cors_header_to_deployed_web_auth_failure():
+    """正式 Web 应用读取 REST 鉴权错误时也应收到凭据 CORS 响应头。"""
+    from opscli.mcp.server import _build_dual_endpoint_app
+
+    app = _build_dual_endpoint_app(api_key="test-api-key")
+    response = TestClient(app).post(
+        "/api/v1/keepa/run",
+        headers={
+            "Origin": "https://ops.xenkee.com",
+            "Authorization": "Bearer invalid-api-key",
+        },
+        json={
+            "scenario": "product-search",
+            "site": "US",
+            "params": {"keyword": "flashlight"},
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.headers["access-control-allow-origin"] == "https://ops.xenkee.com"
+    assert response.headers["access-control-allow-credentials"] == "true"
+
+
+def test_mcp_transport_auth_failure_keeps_credentials_cors_header():
+    """MCP 传输层直接返回 401 时也应保留凭据 CORS 头。"""
+    from opscli.mcp.server import _build_dual_endpoint_app
+
+    app = _build_dual_endpoint_app(api_key="test-api-key")
+    response = TestClient(app).get(
+        "/mcp",
+        headers={
+            "Origin": "https://ops.xenkee.com",
+            "Authorization": "Bearer invalid-api-key",
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.headers["access-control-allow-origin"] == "https://ops.xenkee.com"
+    assert response.headers["access-control-allow-credentials"] == "true"
+
+
 def test_mcp_server_allows_seller_sprite_prototype_cors_preflight():
     """卖家精灵原型使用独立端口时也应通过共享 CORS 预检。"""
     from opscli.mcp.server import _build_dual_endpoint_app
