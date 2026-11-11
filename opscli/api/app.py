@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from opscli.api.cors import LOCAL_PROTOTYPE_ORIGINS, PRIVATE_LAN_PROTOTYPE_ORIGIN
+from opscli.api.cors import CORS_ALLOWED_ORIGINS, PRIVATE_LAN_PROTOTYPE_ORIGIN
 from opscli.api.errors import register_exception_handlers
 from opscli.api.routers import auth, health, keepa, query, xydc
 from opscli.api.seller_sprite import router as seller_sprite_router
@@ -34,10 +34,10 @@ def create_api_app(*, lifespan: Any = None) -> FastAPI:
         description="面向网站和业务系统的 Aukeys 运营场景 API。",
         lifespan=lifespan,
     )
-    # 允许本地 HTML 原型跨端口调用 REST API；生产环境仍应通过部署层收紧来源。
+    # 允许受信 Web 应用和本地 HTML 原型跨端口调用 REST API，并支持 Cookie。
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(LOCAL_PROTOTYPE_ORIGINS),
+        allow_origins=list(CORS_ALLOWED_ORIGINS),
         allow_origin_regex=PRIVATE_LAN_PROTOTYPE_ORIGIN,
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
