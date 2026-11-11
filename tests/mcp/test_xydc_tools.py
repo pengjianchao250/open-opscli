@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from fastmcp import Client
+from fastmcp import FastMCP
 
 from opscli.mcp import server as server_module
 from opscli.mcp.tools import xydc as xydc_tools
@@ -174,3 +175,20 @@ def test_default_server_registers_full_openapi_operation_contract(monkeypatch, t
     assert "asin_info" in operation_schema["enum"]
     assert "search_terms_analysis_monthly" in operation_schema["enum"]
     assert "client_quota" not in operation_schema["enum"]
+
+
+def test_registered_mcp_catalog_exposes_current_traffic_routes():
+    """真实 MCP 协议读取已注册目录，三条兼容操作名均发现现行路径。"""
+    mcp = FastMCP("xiyou-catalog-test")
+    xydc_tools.register(mcp)
+
+    async def scenario():
+        async with Client(mcp) as client:
+            return await client.call_tool("ext_xydc_openapi_operations", {})
+
+    result = _run(scenario()).data
+    catalog = {item["operation"]: item for item in result["data"]}
+    assert len(catalog) == 21
+    for period in ("daily", "weekly", "monthly"):
+        assert catalog[f"asin_traffic_score_{period}"]["endpoint"] == f"/v1/asins/traffic/trend/{period}"
+    assert catalog["asin_search_terms_traffic_daily"]["endpoint"] == "/v1/asinSearchTerms/traffic/trend/daily"

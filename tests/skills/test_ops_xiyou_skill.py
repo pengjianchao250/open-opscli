@@ -19,7 +19,7 @@ def test_ops_xiyou_template_identity_is_consistent():
 
     assert text.startswith("---\nname: ops-xiyou\n")
     assert f"mcp-version: {version['version']}" in text
-    assert version == {"name": "ops-xiyou", "version": "v2.0.1"}
+    assert version == {"name": "ops-xiyou", "version": "v2.0.3"}
 
 
 def test_ops_xiyou_requires_explicit_trigger_and_discloses_credit():
@@ -76,11 +76,27 @@ def test_ops_xiyou_can_be_installed_from_builtin_templates(tmp_path: Path):
 
     installed_dir = tmp_path / "skills" / "ops-xiyou"
     assert result.name == "ops-xiyou"
-    assert result.to_dict()["version"] == "v2.0.1"
+    assert result.to_dict()["version"] == "v2.0.3"
     assert (installed_dir / "SKILL.md").exists()
     assert json.loads(
         (installed_dir / "data" / "VERSION.json").read_text(encoding="utf-8")
-    ) == {"name": "ops-xiyou", "version": "v2.0.1"}
+    ) == {"name": "ops-xiyou", "version": "v2.0.3"}
     for filename in ("趋势参数与可用日期.md", "接口参数与返回口径.md", "历史订单与类目排名.md"):
         reference = Path("references") / filename
         assert (installed_dir / reference).read_bytes() == (SKILL_DIR / reference).read_bytes()
+
+
+def test_skill_examples_use_public_operations_and_existing_references():
+    """发布 Skill 的所有具体操作示例和本地引用均可被当前运行时解析。"""
+    from opscli.xiyou.contracts import XydcOperation
+    from typing import get_args
+
+    operations = set(get_args(XydcOperation))
+    for path in [SKILL_PATH, *SKILL_DIR.glob("references/*.md")]:
+        text = path.read_text(encoding="utf-8")
+        for operation in re.findall(r'operation="([a-z_]+)"', text):
+            assert operation in operations, (path, operation)
+        for target in re.findall(r'\]\(([^)]+)\)', text):
+            if target.startswith(("https://", "http://", "#")):
+                continue
+            assert (path.parent / target.split("#", 1)[0]).is_file(), (path, target)

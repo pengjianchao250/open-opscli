@@ -12183,3 +12183,20 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 **回滚方式**：回退迁移运行资产检查、根目录数据忽略规则、对应测试及本条文档。
 
 ---
+## 2026-11-11 西柚 - 区分路由 404 与凭据失效
+
+**变更原因**：供应商下线流量得分趋势接口后返回纯文本 404，现有 Provider 将其当作凭据失效并阻断共享账号的其他正常查询。
+**改动点**：普通 404 归类为 XYDC_OPENAPI_ENDPOINT_UNAVAILABLE，提示接口不可用或已废弃并联系技术更新，保留原始响应/Trace ID，不禁用或轮换账号；明确的 APICredentialNotFound/CreditAccountNotFound 仍按凭据故障处理；备用账号用尽保留最后一次上游错误。补充 Provider→MCP、REST 映射和空账号池回归。
+**验证结果**：修改前新回归为 5 failed、3 passed，复现普通 404 分类错误及原始原因被覆盖；修复后西柚 Provider/CLI/MCP/REST 和凭据池定向回归 105 passed（`.venv/Scripts/python.exe -X utf8 -m pytest tests/xiyou tests/mcp/test_xydc_tools.py tests/api/test_xydc.py tests/api_credentials/test_pool.py -q`）；差异检查通过。测试只使用模拟供应商响应和临时日志，不访问真实数据库或收费 API。
+**影响范围**：西柚 Provider 错误处理及 MCP/REST/CLI 共用错误响应；本条不迁移接口路径、不恢复线上账号、不部署。
+**回滚方式**：回退本条对应 Provider、回归测试及变更记录。
+
+## 2026-11-11 西柚 - 同步现行接口、场景目录与 Skill
+
+**变更原因**：官方 11 月 9 日将三个 ASIN 流量得分趋势替换为流量趋势，MCP 场景和 Skill 仍引用旧路径/字段口径。
+**改动点**：三个趋势改用 /v1/asins/traffic/trend/*，保留原 operation 名称；同步 MCP 工具描述、MCP/REST 场景目录、埋点、文档 ID 和新字段口径。ops-xiyou v2.0.3 更新 11 个快照字段、趋势容器/展示位字段及普通 404 处理。新增 21 个现行 v2 接口脱敏响应快照与离线 MCP→Provider 回放，覆盖路径、参数、新返回字段、场景埋点；补充真实 MCP 协议目录读取、REST 目录和 Skill 安装/引用回归。
+**验证结果**：新增现行接口回归修复前 4 failed、18 passed，定位三条旧路径及目录不一致；修复后西柚 Provider/CLI/MCP/REST、凭据池、Skill 安装与打包定向回归 143 passed。Skill Creator 结构校验和 git diff --check 通过。回归不连接真实数据库或供应商，未增加付费调用。
+**影响范围**：本地源码与内置 Skill；未发布远程服务、未修改数据库状态。
+**回滚方式**：回退本条对应路径、目录元数据、Skill、文档和回归测试。
+
+---

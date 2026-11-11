@@ -2,7 +2,7 @@
 name: ops-xiyou
 description: 用户指定西柚找词/西柚洞察（西柚、Xiyou、xydc、xydx）、点名 ext_xydc_* 工具，或继续已选西柚的任务时，查询 Amazon 关键词、竞品、流量与订单。支持 MCP 直接调用与 opscli xiyou CLI 代理；未指定数据源时仅推荐，选用后再查询。
 metadata:
-  mcp-version: v2.0.2
+  mcp-version: v2.0.3
 ---
 
 # ops-xiyou
@@ -93,7 +93,9 @@ opscli xiyou call asin_info --payload-file payload.json --output xiyou-result.js
 
 ### 完整 OpenAPI 目录
 
-以本轮操作目录返回的 operation 与参数合同为准。当前覆盖 ASIN 商品、流量、趋势、订单、变体、反查关键词、ASIN 关键词趋势、关键词 ABA、关键词信息和关键词分析。官方余额接口仅限 v1，不在 v2 公共目录；已下线的市场洞察接口不因旧更新记录重新开放。
+以本轮操作目录返回的 operation 与参数合同为准。当前覆盖 21 个公共 operation：ASIN 商品、流量、趋势、订单、变体、反查关键词、ASIN 关键词趋势、关键词 ABA、关键词信息和关键词分析。官方余额接口仅限 v1，不在 v2 公共目录；已下线的市场洞察接口不因旧更新记录重新开放。
+
+`asin_traffic_score_daily/weekly/monthly` 保留历史 operation 名称，现分别调用 `/v1/asins/traffic/trend/daily`、`weekly`、`monthly`，返回流量而非旧得分。需要日/周/月流量时使用这些 operation；新字段及旧数据比较边界见 [接口参数与返回口径](references/接口参数与返回口径.md#返回指标的解释)。
 
 进入 Provider 的调用由 MCP 服务端记录审计日志，默认位于服务端 `CONFIG_DIR/logs/xydc-openapi.jsonl`；服务管理员可通过 `OPSCLI_XYDC_OPENAPI_AUDIT_LOG` 改变路径。日志包含查询条件、返回结果、Trace ID、Credit、重试次数和耗时，API Key 自动脱敏。远程 MCP 的日志不在用户电脑上，Agent 使用本次工具返回取证，服务端日志由管理员排查。
 
@@ -132,7 +134,7 @@ ext_xydc_openapi_call(
 )
 ```
 
-`asin_info` 用于当前商品基础信息；流量快照使用 `asin_traffic`，返回近 7 天自然、广告和总流量得分。流量不含最新一天且每天更新，快照未提供日期字段时标为“供应商近 7 天快照，具体起止日期未返回”；指定日期趋势使用对应日/周/月 operation。
+`asin_info` 用于当前商品基础信息；流量快照使用 `asin_traffic`，返回近 7 天自然、广告和总流量（organicTraffic、advertisingTraffic、totalTraffic）。流量不含最新一天且每天更新，快照未提供日期字段时标为“供应商近 7 天快照，具体起止日期未返回”；指定日期趋势使用对应日/周/月 operation。
 
 `search_terms_info` 查询最近一周关键词指标，显式传 `sort`；建议竞价不代表用户账户实际出价或花费。`search_terms_analysis_period` 查询近 7 天竞争快照，月度竞争使用 `search_terms_analysis_monthly`。列表的 `page/pageSize` 与 `sort.field/order` 原样透传，不自动补默认值或转换页码；上述 page=1 是参数示例，不证明供应商第一页，分页边界见参考文档。
 
@@ -140,6 +142,7 @@ ext_xydc_openapi_call(
 
 - 读取操作目录不消耗供应商 Credit，业务查询可能消耗。批量参数能回答问题时，不拆成多次调用。
 - opscli Provider 只在供应商明确返回 API Key 无效、API Key 不存在或额度账户不可用时切换下一个 `xydc_openapi` MySQL 账号；Agent 不手工选择账号。
+- `XYDC_OPENAPI_ENDPOINT_UNAVAILABLE` / 普通 HTTP 404 表示接口不可用或可能已废弃，保留原始错误并联系技术人员核对文档、更新服务；不将账号标为 invalid，不轮换账号或重复请求。只有明确的凭据不存在业务码仍按凭据故障处理。
 - 超时、HTTP 5xx、429、参数错误或普通业务错误后，禁止自动重放相同参数，也不要手工换账号规避错误。
 - MCP 返回 `success=false` 或异常，或 CLI 命令失败时，立即按项目 `ops-feedback` 规则提交或复用反馈，向用户返回反馈 UUID，再基于已有数据降级交付；认证类预期错误、用户主动取消和 5 分钟内同一失败的去重按该规则处理。
 - 本轮远程工具实际返回 `ApiCredentialConfigError: API 凭据池未配置完整 MySQL 连接信息` 时，记录工具名、实际参数、原始错误及返回的 Trace ID（若有），按项目规则提交或复用反馈 UUID，然后停止本轮其余西柚查询，交由服务管理员核对该 MCP 实例的数据库配置。该错误发生于供应商请求前；换 ASIN、关键词、日期或刷新用户登录态不能补齐服务端配置。仅有截图或历史总结时，标为历史反馈，不能据此认定当前实例仍故障。
@@ -158,7 +161,7 @@ ext_xydc_openapi_call(
 
 “已调用”“已实测”、成功/失败次数及错误结论必须对应本轮实际工具调用与原始返回；计划调用、历史摘要和本地模拟不计入远程实测。排障时保留工具名、实际参数、原始错误和返回的 Trace ID（若有），明确区分本轮结果与历史反馈。只测部分接口时说明覆盖范围，不推断全部服务可用或失败；`cost_credits` 缺失时不宣称零消耗。复用历史成功数据须标明取得时间和原始周期，本轮失败不改写历史数据为当前结果。
 
-指标解释按 [接口参数与返回口径](references/接口参数与返回口径.md)：流量得分、订单量保持供应商名称；缺失排名、null 和 Infinity 不补零；不同关键词接口的 CPC/竞争度字段名和百分比单位分别核对。
+指标解释按 [接口参数与返回口径](references/接口参数与返回口径.md)：流量、订单量保持供应商名称；缺失排名、null 和 Infinity 不补零；不同关键词接口的 CPC/竞争度字段名和百分比单位分别核对。
 
 ## 典型工作流
 

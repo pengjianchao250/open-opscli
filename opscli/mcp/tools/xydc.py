@@ -38,7 +38,7 @@ def _xydc_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 @_xydc_tool
 async def ext_xydc_openapi_operations() -> dict[str, Any]:
-    """列出西柚找词/西柚洞察（Xiyou、xydc、xydx）的 OpenAPI 目录、必填字段、payload_schema、example_payload、constraints 与官方文档链接，涵盖关键词搜索量、ABA、CPC、反查词、排名趋势及商品数据；本工具仅查看目录。"""
+    """列出西柚找词/西柚洞察（Xiyou、xydc、xydx）的 OpenAPI 目录、必填字段、payload_schema、example_payload、constraints 与官方文档链接，涵盖关键词搜索量、ABA、CPC、反查词、排名趋势、ASIN 日/周/月流量及商品数据；本工具仅查看目录。"""
     return {"success": True, "data": list_operations(), "error": None, "source": "xydc_openapi"}
 
 
@@ -47,7 +47,7 @@ async def ext_xydc_openapi_call(
     operation: XydcOperation,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """【OpenAPI｜消耗西柚 Credit】用户已选择西柚找词/西柚洞察（Xiyou、xydc、xydx）时，统一查询商品、流量、关键词搜索量/ABA/CPC、竞争ASIN、反查词、排名趋势、订单和变体；operation 和 payload 按 ext_xydc_openapi_operations 目录传入。"""
+    """【OpenAPI｜消耗西柚 Credit】用户已选择西柚找词/西柚洞察（Xiyou、xydc、xydx）时，统一查询商品、流量、关键词搜索量/ABA/CPC、竞争ASIN、反查词、排名趋势、订单和变体；operation 和 payload 按 ext_xydc_openapi_operations 目录传入；asin_traffic_score_* 为兼容保留的操作名，调用现行流量趋势接口，返回 summaryTraffic/positionTraffic。"""
     if operation not in PUBLIC_OPERATION_NAMES:
         return _err(
             XydcOpenApiError(

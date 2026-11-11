@@ -14,7 +14,7 @@ from tests.xiyou.test_xydc_openapi_provider import FakePool, _lease
 
 
 CAPTURE = json.loads((Path(__file__).parent / "fixtures" / "daily_traffic_range.json").read_text(encoding="utf-8"))
-ENDPOINT = "https://openapi.xydc.com/v1/asins/trafficScore/trend/daily"
+ENDPOINT = "https://openapi.xydc.com/v1/asins/traffic/trend/daily"
 
 
 def _provider(tmp_path):

@@ -340,6 +340,8 @@ curl -s -X POST "$BASE/api/v1/xydc/run" \
 
 成功响应沿用 MCP 信封，`data` 为完整供应商 JSON；额外包含 `source=xydc_openapi`、`operation`、`endpoint`、`provider_status`、`trace_id`、`cost_credits`，限额启用时包含 `quota`。供应商未返回 Trace ID 或 Credit 时对应字段为 null。
 
+2026-11-11 同步后，`asin_traffic_score_daily/weekly/monthly` 保留操作名，分别调用 `/v1/asins/traffic/trend/daily|weekly|monthly` 并返回 `summaryTraffic/positionTraffic`。目录及文档链接已更新；详细迁移与发布边界见 [西柚 MCP 统一入口迁移说明](西柚MCP统一入口迁移说明.md#2026-11-11-现行流量接口同步)。
+
 `quota` 是 opscli 用户日调用限额，与 MCP 共用历史 `xiyou` 计费分组；`cost_credits` 是西柚供应商消耗，两者不能混作余额。业务失败退回本地日调用次数，供应商重试由 Provider 管理。调用一次只查询请求所指定的页面，不自动查全量；重复 POST 可能重复消费 Credit，没有额外 REST 幂等缓存。
 
 | HTTP | 情况 |
@@ -348,7 +350,7 @@ curl -s -X POST "$BASE/api/v1/xydc/run" \
 | 401 | AppHub 未登录；完成用户授权后再发起查询 |
 | 422 | operation 非法、payload 非对象或多余顶层字段 |
 | 429 | opscli 日限额耗尽或供应商限流；供应商返回有效 `retry_after` 时同步输出 `Retry-After` 响应头 |
-| 502 | 上游网络/服务失败、未分类内部异常 |
+| 502 | 上游网络/服务失败、未分类内部异常；普通路由 404 返回 XYDC_OPENAPI_ENDPOINT_UNAVAILABLE，提示接口不可用或已废弃并联系技术更新，不禁用账号 |
 | 503 | 服务端西柚 Key、供应商额度账户或本地限额存储不可用；联系服务管理员，不需要反复刷新用户登录态 |
 
 错误返回 `success=false`、`data=null`、`error` 以及可用的 `quota`；保留可安全输出的供应商业务错误码和 Trace ID，内部连接异常统一脱敏。REST 不输出 MCP 专用 feedback 草案。
