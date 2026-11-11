@@ -28,6 +28,8 @@ XYDC_OPENAPI_PROVIDER = "xydc_openapi"
 XYDC_OPENAPI_VERSION = "2.0"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_RETRIES = 3
+# 404 也可能表示接口下线；只有官方明确的凭据业务码才能据此淘汰账号。
+CREDENTIAL_NOT_FOUND_CODES = frozenset({"APICredentialNotFound", "CreditAccountNotFound"})
 
 
 @dataclass(frozen=True)
@@ -53,21 +55,22 @@ class XydcOpenApiOperation:
 
 
 # 该目录与西柚 OpenAPI 文档的公开接口清单保持一一对应。
+# asin_traffic_score_* 保留历史 operation 标识兼容调用方，现已映射到流量趋势新路径。
 OPERATIONS: dict[str, XydcOpenApiOperation] = {
     "asin_traffic": XydcOpenApiOperation(
-        "asin_traffic", "ASIN 流量得分", "/v1/asins/traffic", ("entities",), "查询 ASIN 近一周流量得分"
+        "asin_traffic", "ASIN 流量", "/v1/asins/traffic", ("entities",), "查询 ASIN 近一周流量"
     ),
     "asin_info_change_daily": XydcOpenApiOperation(
         "asin_info_change_daily", "ASIN 基础信息变动趋势（天）", "/v1/asins/infoChange/trends/daily", ("country", "asin", "startDate", "endDate"), "查询标题和图片等基础信息变化"
     ),
     "asin_traffic_score_daily": XydcOpenApiOperation(
-        "asin_traffic_score_daily", "ASIN 流量得分趋势（天）", "/v1/asins/trafficScore/trend/daily", ("asin", "country", "startDate", "endDate"), "查询每日流量得分趋势；日期使用 YYYY-MM-DD。流量不含最新一天，客户端昨日不保证是供应商可用日期；拒绝范围时核对站点日期和数据就绪情况"
+        "asin_traffic_score_daily", "ASIN 流量趋势（天）", "/v1/asins/traffic/trend/daily", ("asin", "country", "startDate", "endDate"), "查询每日流量趋势；日期使用 YYYY-MM-DD。流量不含最新一天，客户端昨日不保证是供应商可用日期；拒绝范围时核对站点日期和数据就绪情况"
     ),
     "asin_traffic_score_weekly": XydcOpenApiOperation(
-        "asin_traffic_score_weekly", "ASIN 流量得分趋势（周）", "/v1/asins/trafficScore/trend/weekly", ("asin", "country", "startWeek", "endWeek"), "查询每周流量得分趋势"
+        "asin_traffic_score_weekly", "ASIN 流量趋势（周）", "/v1/asins/traffic/trend/weekly", ("asin", "country", "startWeek", "endWeek"), "查询每周流量趋势"
     ),
     "asin_traffic_score_monthly": XydcOpenApiOperation(
-        "asin_traffic_score_monthly", "ASIN 流量得分趋势（月）", "/v1/asins/trafficScore/trend/monthly", ("asin", "country", "startMonth", "endMonth"), "查询每月流量得分趋势"
+        "asin_traffic_score_monthly", "ASIN 流量趋势（月）", "/v1/asins/traffic/trend/monthly", ("asin", "country", "startMonth", "endMonth"), "查询每月流量趋势"
     ),
     "asin_advertising_change_daily": XydcOpenApiOperation(
         "asin_advertising_change_daily", "ASIN 广告信息变动趋势（天）", "/v1/asins/advertisingChange/trends/daily", ("country", "asin", "startDate", "endDate"), "查询广告活动新增和移除变化"
@@ -210,6 +213,9 @@ class XydcOpenApiProvider:
             try:
                 lease = self._pool().acquire(XYDC_OPENAPI_PROVIDER, exclude_account_ids=tried)
             except ApiCredentialUnavailableError as exc:
+                # 备用账号用尽时保留上游真实原因，不能覆盖为笼统的凭据池错误。
+                if last_error is not None:
+                    raise last_error from exc
                 raise XydcOpenApiError(
                     "XYDC_OPENAPI_CREDENTIAL_UNAVAILABLE",
                     "西柚 OpenAPI 没有可用凭据",
@@ -320,9 +326,14 @@ class XydcOpenApiProvider:
             trace_id = _sanitize(trace_id, headers["X-Api-Key"])
             if response.status_code >= 400:
                 code = _error_code(response.status_code, body)
+                message = _error_message(body, response.status_code)
+                # 普通路由 404 不证明 Key 无效，提示维护接口并保留原始响应供排查。
+                if response.status_code == 404 and code not in CREDENTIAL_NOT_FOUND_CODES:
+                    code = "XYDC_OPENAPI_ENDPOINT_UNAVAILABLE"
+                    message = "西柚接口不可用或已废弃（HTTP 404），请联系技术人员核对官方文档并更新接口"
                 raise XydcOpenApiError(
                     code,
-                    _error_message(body, response.status_code),
+                    message,
                     status_code=response.status_code,
                     payload=body,
                     trace_id=trace_id,
@@ -417,8 +428,10 @@ def _normalize_legacy_payload(operation: str, payload: dict[str, Any]) -> dict[s
 
 
 def _should_rotate_credential(exc: XydcOpenApiError) -> bool:
-    if exc.status_code in {401, 404}:
+    if exc.status_code == 401:
         return True
+    if exc.status_code == 404:
+        return exc.code in CREDENTIAL_NOT_FOUND_CODES
     if exc.status_code == 403:
         # 两种错误体均由共享解析归一为业务码，继续使用既有额度轮换白名单。
         return exc.code in {"CreditBalanceInsufficient", "CreditAccountUnavailable", "APICredentialNotFound"}

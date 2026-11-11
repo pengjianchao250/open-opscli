@@ -1,6 +1,6 @@
 """西柚公开文档的参数说明快照，供 MCP/REST 目录构造请求。
 
-2026-10-10 核对 llms.txt 中全部现行接口；只整理请求合同，不推断数据可用日期。
+2026-11-11 核对 llms.txt 中全部现行接口；只整理请求合同，不推断数据可用日期。
 schema 用于目录说明，不代替供应商校验；文档冲突和未确认约定记录在 constraints。
 """
 
@@ -12,9 +12,9 @@ from typing import Any
 DOCUMENT_PAGES = {
     "asin_traffic": "312439564e0",
     "asin_info_change_daily": "325279983e0",
-    "asin_traffic_score_daily": "326002208e0",
-    "asin_traffic_score_weekly": "326241285e0",
-    "asin_traffic_score_monthly": "326253357e0",
+    "asin_traffic_score_daily": "534361468e0",
+    "asin_traffic_score_weekly": "534361471e0",
+    "asin_traffic_score_monthly": "534361472e0",
     "asin_advertising_change_daily": "326115660e0",
     "asin_bsr_daily": "327781736e0",
     "asin_orders_trends": "328160994e0",
@@ -121,10 +121,14 @@ def get_operation_metadata(operation: str, required_fields: tuple[str, ...]) -> 
         notes.append("官方请求示例为周一至周日的7天对象；返回 week/dateRange 有混用，保留实际响应字段。")
     if operation in {"asin_traffic", "asin_traffic_score_daily"}:
         notes.append("流量不含最新一天；客户端昨日不保证数据可用，截止时区/发布时间未确认。")
+    if operation.startswith("asin_traffic_score_"):
+        notes.append("operation 保留历史标识兼容调用方；2026-11-09 起使用流量趋势新接口，返回 summaryTraffic、positionTraffic（含 ac），不再返回 summaryTrafficScore/positionTrafficScore，不与旧得分直接比较。")
+    if operation == "asin_traffic":
+        notes.append("2026-11-09 起快照返回 organicTraffic/advertisingTraffic/totalTraffic 及对应 previous7Days、Ratio、GrowthRate 字段，不再使用 TrafficScore 字段。")
     if operation == "client_quota":
         notes.append("仅适用于 v1；不作为 v2 公共额度查询入口。")
     return {
-        "documentation_url": f"https://openapi-doc.xiyouzhaoci.com/{DOCUMENT_PAGES[operation]}.md",
+        "documentation_url": f"https://openapi-doc.xydc.com/{DOCUMENT_PAGES[operation]}.md",
         "payload_schema": {"type": "object", "properties": properties, "required": list(required_fields)},
         "example_payload": example,
         "constraints": notes,

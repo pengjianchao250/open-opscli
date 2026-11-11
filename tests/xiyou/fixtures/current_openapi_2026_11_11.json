@@ -1,0 +1,908 @@
+[
+  {
+    "operation": "asin_info",
+    "endpoint": "/v1/asins/info",
+    "payload": {
+      "entities": [
+        {
+          "asin": "B09XS7JWHH",
+          "country": "US"
+        }
+      ]
+    },
+    "response": {
+      "entities": [
+        {
+          "country": "US",
+          "asin": "B09XS7JWHH",
+          "amazonUrl": "https://www.amazon.com/dp/B09XS7JWHH",
+          "smallPicUrl": "https://m.media-amazon.com/images/I/61O3iMlnJIL._AC_UY128_.jpg",
+          "bigPicUrl": "https://m.media-amazon.com/images/I/61O3iMlnJIL._AC_UY512_.jpg",
+          "title": "Sony WH-1000XM5 Premium Noise Cancelling Wireless Headphones, Black",
+          "currency": "USD",
+          "price": "198",
+          "stars": "4.2",
+          "ratings": 20329
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_traffic",
+    "endpoint": "/v1/asins/traffic",
+    "payload": {
+      "entities": [
+        {
+          "asin": "B09XS7JWHH",
+          "country": "US"
+        }
+      ]
+    },
+    "response": {
+      "entities": [
+        {
+          "country": "US",
+          "asin": "B09XS7JWHH",
+          "organicSearchTermCount": 366,
+          "advertisingSearchTermCount": 12,
+          "organicTraffic": 93787,
+          "advertisingTraffic": 921,
+          "totalTraffic": 94708,
+          "previous7DaysOrganicTraffic": 87012,
+          "previous7DaysAdvertisingTraffic": 0,
+          "previous7DaysTotalTraffic": 87012,
+          "organicTrafficRatio": 0.990275,
+          "advertisingTrafficRatio": 0.009725,
+          "organicTrafficGrowthRate": 0.077863,
+          "advertisingTrafficGrowthRate": "Infinity",
+          "totalTrafficGrowthRate": 0.088448
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_info_change_daily",
+    "endpoint": "/v1/asins/infoChange/trends/daily",
+    "payload": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "current": {
+            "title": "",
+            "image": {
+              "url": ""
+            }
+          },
+          "previous": {
+            "title": "",
+            "image": {
+              "url": ""
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_advertising_change_daily",
+    "endpoint": "/v1/asins/advertisingChange/trends/daily",
+    "payload": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "added": [],
+          "removed": []
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_bsr_daily",
+    "endpoint": "/v1/asins/bsrInfo/trends/daily",
+    "payload": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "categoryTree": [
+        {
+          "categoryId": "290438",
+          "name": "MP3 & MP4 Player Accessories",
+          "root": false
+        },
+        {
+          "categoryId": "12097479011",
+          "name": "Over-Ear Headphones",
+          "root": false
+        },
+        {
+          "categoryId": "172282",
+          "name": "Electronics",
+          "root": true
+        },
+        {
+          "categoryId": "667846011",
+          "name": "Home Audio & Theater Products",
+          "root": false
+        }
+      ],
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "values": [
+            {
+              "categoryId": "12097479011",
+              "rank": 56
+            },
+            {
+              "categoryId": "172282",
+              "rank": 993
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_search_terms_traffic_daily",
+    "endpoint": "/v1/asinSearchTerms/traffic/trend/daily",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "searchTerm": "wireless headphones",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "searchTerm": "wireless headphones",
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "summaryTraffic": {
+            "organic": 0,
+            "advertising": 0
+          },
+          "positionTraffic": {
+            "or": 0,
+            "sp": 0,
+            "sb": 0,
+            "sbv": 0,
+            "oor": 0,
+            "sor": 0
+          },
+          "positionTrafficAcquisitionRate": {
+            "or": 0,
+            "sp": 0,
+            "sb": 0,
+            "sbv": 0,
+            "oor": 0,
+            "sor": 0
+          }
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_orders_trends",
+    "endpoint": "/v1/asins/orders/trends",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "startMonth": "2026-10",
+      "endMonth": "2026-10"
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "trends": [
+        {
+          "date": "2026-10",
+          "orders": 2000
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_search_terms_rank_daily",
+    "endpoint": "/v1/asinSearchTerms/rank/trends/daily",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "searchTerm": "wireless headphones",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "searchTerm": "wireless headphones",
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "displayPositions": []
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_info_trends_daily",
+    "endpoint": "/v1/asins/info/trends/daily",
+    "payload": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "ratings": 20327,
+          "stars": "4.2",
+          "priceDistribution": {
+            "display": "198.00",
+            "deal": "",
+            "strikethrough": "399.99",
+            "origin": "",
+            "prime": "",
+            "coupon": [],
+            "promotion": [],
+            "subscribe": [],
+            "other": []
+          }
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_research_period",
+    "endpoint": "/v1/asins/research/list/period",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "page": 1,
+      "pageSize": 1,
+      "period": "last7days"
+    },
+    "response": {
+      "list": [
+        {
+          "country": "US",
+          "searchTerm": "sony headphones",
+          "ranks": [
+            {
+              "position": "or",
+              "totalRank": 8,
+              "page": 1,
+              "pageRank": 8,
+              "rankTime": "2026-11-10T17:02:19-08:00"
+            },
+            {
+              "position": "sor",
+              "page": 1,
+              "rankTime": "2026-11-07T23:02:56-08:00"
+            }
+          ],
+          "trafficSummary": {
+            "traffic": {
+              "total": 21924,
+              "organic": 21837,
+              "advertising": 87,
+              "totalGrowthRate": "-0.028105",
+              "organicGrowthRate": "-0.031962",
+              "advertisingGrowthRate": "Infinity"
+            },
+            "trafficAcquisitionRate": {
+              "total": "0.677774",
+              "organic": "0.675095",
+              "advertising": "0.002679",
+              "totalGrowthRate": "0.000418",
+              "organicGrowthRate": "-0.003535",
+              "advertisingGrowthRate": "Infinity"
+            }
+          }
+        }
+      ],
+      "total": 439
+    }
+  },
+  {
+    "operation": "asin_research_monthly",
+    "endpoint": "/v1/asins/research/list/monthly",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "page": 1,
+      "pageSize": 1,
+      "startMonth": "2026-10",
+      "endMonth": "2026-10"
+    },
+    "response": {
+      "list": [
+        {
+          "country": "US",
+          "searchTerm": "sony headphones",
+          "ranks": [
+            {
+              "position": "or",
+              "totalRank": 4,
+              "page": 1,
+              "pageRank": 4,
+              "rankTime": "2026-10-31T23:02:53-07:00"
+            },
+            {
+              "position": "sp",
+              "totalRank": 3,
+              "page": 1,
+              "pageRank": 3,
+              "rankTime": "2026-10-06T03:02:12-07:00"
+            },
+            {
+              "position": "sor",
+              "page": 1,
+              "rankTime": "2026-10-07T00:02:29-07:00"
+            }
+          ],
+          "trafficSummary": {
+            "traffic": {
+              "total": 159612,
+              "organic": 156807,
+              "advertising": 2805
+            },
+            "trafficAcquisitionRate": {
+              "total": "0.704181",
+              "organic": "0.689547",
+              "advertising": "0.014635"
+            }
+          }
+        }
+      ],
+      "total": 2700
+    }
+  },
+  {
+    "operation": "asin_search_terms_rank_hourly",
+    "endpoint": "/v1/asinSearchTerms/rank/trends/hourly",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "searchTerm": "wireless headphones",
+      "date": "2026-11-08"
+    },
+    "response": {
+      "country": "US",
+      "asin": "B09XS7JWHH",
+      "searchTerm": "wireless headphones",
+      "trends": [
+        {
+          "date": "2026-11-08T00:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T01:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T02:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T03:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T04:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T05:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T06:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T07:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T08:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T09:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T10:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T11:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T12:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T13:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T14:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T15:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T16:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T17:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T18:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T19:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T20:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T21:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T22:00:00.000-08:00",
+          "displayPositions": []
+        },
+        {
+          "date": "2026-11-08T23:00:00.000-08:00",
+          "displayPositions": []
+        }
+      ]
+    }
+  },
+  {
+    "operation": "search_terms_aba_weekly",
+    "endpoint": "/v1/searchTerms/abaReport/trends/weekly",
+    "payload": {
+      "country": "US",
+      "searchTerms": [
+        "wireless headphones"
+      ],
+      "startWeek": {
+        "startDate": "2026-11-01",
+        "endDate": "2026-11-07"
+      },
+      "endWeek": {
+        "startDate": "2026-11-01",
+        "endDate": "2026-11-07"
+      }
+    },
+    "response": {
+      "entities": [
+        {
+          "country": "US",
+          "searchTerm": "wireless headphones",
+          "trends": [
+            {
+              "reportFromDate": "2026-11-01",
+              "reportToDate": "2026-11-07",
+              "searchFrequencyRank": 2297,
+              "weeklySearchVolume": 52305,
+              "searchTermCompetitiveDifficulty": 83,
+              "topAsins": [
+                {
+                  "asin": "B0C3HCD34R",
+                  "clickShare": "0.0593",
+                  "conversionShare": "0.0267"
+                },
+                {
+                  "asin": "B09BF64J55",
+                  "clickShare": "0.0510",
+                  "conversionShare": "0.0539"
+                },
+                {
+                  "asin": "B0BMLXSNG8",
+                  "clickShare": "0.0341",
+                  "conversionShare": "0.0299"
+                }
+              ],
+              "adjustedClickConversionRate": "0.1527"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "operation": "search_terms_info",
+    "endpoint": "/v1/searchTerms/info",
+    "payload": {
+      "country": "US",
+      "searchTerms": [
+        "wireless headphones"
+      ],
+      "sort": {
+        "field": "weeklySearchVolume",
+        "order": "desc"
+      }
+    },
+    "response": {
+      "list": [
+        {
+          "searchTerm": "wireless headphones",
+          "clickConversionRate": "0.152655",
+          "competitiveDifficulty": 83,
+          "organicRotation": "2.300000",
+          "abaReport": {
+            "reportFromDate": "2026-11-01",
+            "reportToDate": "2026-11-07",
+            "searchFrequencyRank": 2297,
+            "weeklySearchVolume": 52305,
+            "topAsins": [
+              {
+                "asin": "B0C3HCD34R",
+                "clickShare": "0.059",
+                "conversionShare": "0.027"
+              },
+              {
+                "asin": "B09BF64J55",
+                "clickShare": "0.051",
+                "conversionShare": "0.054"
+              },
+              {
+                "asin": "B0BMLXSNG8",
+                "clickShare": "0.034",
+                "conversionShare": "0.030"
+              }
+            ]
+          },
+          "costPerClick": {
+            "value": "2.82",
+            "minSuggestedBid": "2.20",
+            "maxSuggestedBid": "3.63"
+          }
+        }
+      ],
+      "total": 1
+    }
+  },
+  {
+    "operation": "asin_orders",
+    "endpoint": "/v1/asins/orders",
+    "payload": {
+      "asins": [
+        "B09XS7JWHH"
+      ],
+      "country": "US"
+    },
+    "response": {
+      "entities": [
+        {
+          "asin": "B09XS7JWHH",
+          "orders": 500
+        }
+      ],
+      "country": "US"
+    }
+  },
+  {
+    "operation": "asin_variations",
+    "endpoint": "/v1/asins/variations",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US"
+    },
+    "response": {
+      "country": "US",
+      "asin": "B0HLPZPW32",
+      "parentAsin": "B0HLPZPW32",
+      "childAsins": [
+        "B09XS7JWHH",
+        "B0BXYCS74H",
+        "B09XSDMT4F",
+        "B0DDV3FRHR"
+      ],
+      "lastUpdatedTime": "2026-11-11 03:28:45"
+    }
+  },
+  {
+    "operation": "search_terms_analysis_period",
+    "endpoint": "/v1/searchTerms/analysis/list/period",
+    "payload": {
+      "searchTerm": "wireless headphones",
+      "country": "US",
+      "page": 1,
+      "pageSize": 1,
+      "period": "last7days",
+      "sort": {
+        "field": "traffic",
+        "order": "desc"
+      }
+    },
+    "response": {
+      "list": [
+        {
+          "country": "US",
+          "asin": "B0C3HCD34R",
+          "ranks": [
+            {
+              "position": "sor",
+              "page": 2,
+              "rankTime": "2026-11-09T20:02:20-08:00"
+            },
+            {
+              "position": "or",
+              "totalRank": 4,
+              "page": 1,
+              "pageRank": 4,
+              "rankTime": "2026-11-10T17:02:05-08:00"
+            },
+            {
+              "position": "sp",
+              "totalRank": 11,
+              "page": 3,
+              "pageRank": 5,
+              "rankTime": "2026-11-05T01:02:35-08:00"
+            }
+          ],
+          "trafficSummary": {
+            "traffic": {
+              "total": 49944,
+              "organic": 49881,
+              "advertising": 63,
+              "totalGrowthRate": "-0.213208",
+              "organicGrowthRate": "-0.212575",
+              "advertisingGrowthRate": "-0.519084"
+            },
+            "trafficRatio": {
+              "total": "0.040109",
+              "organic": "0.072780",
+              "advertising": "0.000113"
+            },
+            "trafficAcquisitionRate": {
+              "total": "1.120871",
+              "organic": "1.119471",
+              "advertising": "0.001400",
+              "totalGrowthRate": "-0.185515",
+              "organicGrowthRate": "-0.184867",
+              "advertisingGrowthRate": "-0.502208"
+            }
+          },
+          "asinInfo": {
+            "country": "US",
+            "asin": "B0C3HCD34R",
+            "amazonUrl": "https://www.amazon.com/dp/B0C3HCD34R",
+            "picUrl": "https://m.media-amazon.com/images/I/71XBzSvq-NL._AC_UY128_.jpg",
+            "currency": "USD",
+            "price": 44.99,
+            "ratings": 79449,
+            "stars": 4.5,
+            "title": "Soundcore by Anker Q20i Hybrid Active Noise Cancelling Headphones, Black"
+          }
+        }
+      ],
+      "total": 875
+    }
+  },
+  {
+    "operation": "search_terms_analysis_monthly",
+    "endpoint": "/v1/searchTerms/analysis/list/monthly",
+    "payload": {
+      "searchTerm": "wireless headphones",
+      "country": "US",
+      "page": 1,
+      "pageSize": 1,
+      "startMonth": "2026-10",
+      "endMonth": "2026-10",
+      "sort": {
+        "field": "traffic",
+        "order": "desc"
+      }
+    },
+    "response": {
+      "list": [
+        {
+          "country": "US",
+          "asin": "B0C3HCD34R",
+          "ranks": [
+            {
+              "position": "sp",
+              "totalRank": 4,
+              "page": 1,
+              "pageRank": 4,
+              "rankTime": "2026-10-22T00:02:33-07:00"
+            },
+            {
+              "position": "oor",
+              "page": 1,
+              "rankTime": "2026-10-25T18:01:56-07:00"
+            },
+            {
+              "position": "sor",
+              "page": 1,
+              "rankTime": "2026-10-31T23:02:17-07:00"
+            },
+            {
+              "position": "or",
+              "totalRank": 1,
+              "page": 1,
+              "pageRank": 1,
+              "rankTime": "2026-10-31T23:02:17-07:00"
+            }
+          ],
+          "trafficSummary": {
+            "traffic": {
+              "total": 354434,
+              "organic": 350379,
+              "advertising": 4055
+            },
+            "trafficRatio": {
+              "total": "0.046236",
+              "organic": "0.083227",
+              "advertising": "0.001173"
+            },
+            "trafficAcquisitionRate": {
+              "total": "1.242473",
+              "organic": "1.228618",
+              "advertising": "0.013855"
+            }
+          },
+          "asinInfo": {
+            "country": "US",
+            "asin": "B0C3HCD34R",
+            "amazonUrl": "https://www.amazon.com/dp/B0C3HCD34R",
+            "picUrl": "https://m.media-amazon.com/images/I/71XBzSvq-NL._AC_UY128_.jpg",
+            "currency": "USD",
+            "price": 44.99,
+            "ratings": 79449,
+            "stars": 4.5,
+            "title": "Soundcore by Anker Q20i Hybrid Active Noise Cancelling Headphones, Black"
+          }
+        }
+      ],
+      "total": 1299
+    }
+  },
+  {
+    "operation": "asin_traffic_score_daily",
+    "endpoint": "/v1/asins/traffic/trend/daily",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-08"
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "trends": [
+        {
+          "date": "2026-11-08",
+          "summaryTraffic": {
+            "organic": 12579,
+            "advertising": 116
+          },
+          "positionTraffic": {
+            "or": 12579,
+            "sp": 0,
+            "sb": 0,
+            "sbv": 0,
+            "oor": 0,
+            "sor": 116,
+            "ac": 0
+          }
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_traffic_score_weekly",
+    "endpoint": "/v1/asins/traffic/trend/weekly",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "startWeek": {
+        "startDate": "2026-11-02",
+        "endDate": "2026-11-08"
+      },
+      "endWeek": {
+        "startDate": "2026-11-02",
+        "endDate": "2026-11-08"
+      }
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "trends": [
+        {
+          "dateRange": {
+            "startDate": "2026-11-02",
+            "endDate": "2026-11-08"
+          },
+          "summaryTraffic": {
+            "organic": 95063,
+            "advertising": 921
+          },
+          "positionTraffic": {
+            "or": 95063,
+            "sp": 0,
+            "sb": 0,
+            "sbv": 0,
+            "oor": 0,
+            "sor": 921,
+            "ac": 0
+          }
+        }
+      ]
+    }
+  },
+  {
+    "operation": "asin_traffic_score_monthly",
+    "endpoint": "/v1/asins/traffic/trend/monthly",
+    "payload": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "startMonth": "2026-10",
+      "endMonth": "2026-10"
+    },
+    "response": {
+      "asin": "B09XS7JWHH",
+      "country": "US",
+      "trends": [
+        {
+          "date": "2026-10",
+          "summaryTraffic": {
+            "organic": 636103,
+            "advertising": 293675
+          },
+          "positionTraffic": {
+            "or": 636103,
+            "sp": 18512,
+            "sb": 260981,
+            "sbv": 0,
+            "oor": 0,
+            "sor": 14182,
+            "ac": 0
+          }
+        }
+      ]
+    }
+  }
+]

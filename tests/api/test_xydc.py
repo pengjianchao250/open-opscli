@@ -58,6 +58,9 @@ def test_catalog_is_public_and_matches_mcp_schema(client, monkeypatch):
     contract = schema["components"]["schemas"]["XydcRunRequest"]
     assert set(contract["properties"]["operation"]["enum"]) == operations
     assert contract["additionalProperties"] is False
+    catalog = {item["operation"]: item for item in response.json()["data"]}
+    for period in ("daily", "weekly", "monthly"):
+        assert catalog[f"asin_traffic_score_{period}"]["endpoint"] == f"/v1/asins/traffic/trend/{period}"
 
 
 def test_client_quota_is_rejected_by_public_rest_contract(client, monkeypatch):
@@ -128,6 +131,7 @@ def test_all_operations_forward_payload_without_changing_fields(client, monkeypa
     ("APICredentialUnavailable", 401, 503),
     ("CreditBalanceInsufficient", 403, 503),
     ("APICredentialNotFound", 404, 503),
+    ("XYDC_OPENAPI_ENDPOINT_UNAVAILABLE", 404, 502),
     ("XYDC_OPENAPI_CREDENTIAL_UNAVAILABLE", None, 503),
     ("RateLimitExceeded", 429, 429),
     ("InternalError", 500, 502),

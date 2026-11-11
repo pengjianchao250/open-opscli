@@ -62,7 +62,7 @@ def test_catalog_exposes_complete_examples_and_endpoint_specific_constraints():
     """每个公共接口可据目录构造请求，不同站点和排序枚举不混用。"""
     catalog = {item["operation"]: item for item in list_operations()}
     for spec in catalog.values():
-        assert spec["documentation_url"].startswith("https://openapi-doc.xiyouzhaoci.com/")
+        assert spec["documentation_url"].startswith("https://openapi-doc.xydc.com/")
         schema = spec["payload_schema"]
         Draft202012Validator.check_schema(schema)
         Draft202012Validator(schema).validate(spec["example_payload"])
