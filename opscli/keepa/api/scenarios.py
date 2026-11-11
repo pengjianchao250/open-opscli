@@ -123,9 +123,9 @@ def _product_params(params: dict[str, Any], site: str) -> dict[str, Any]:
         "asin" if asins else "code": items,
         "history": True,
     }
-    _copy_int(payload, params, "stats", minimum=0)
+    _copy_product_stats(payload, params)
     _copy_int(payload, params, "offers", minimum=20, maximum=100)
-    _copy_int(payload, params, "update", minimum=0)
+    _copy_int(payload, params, "update", minimum=-1)
     _copy_int(payload, params, "days", minimum=1)
     _copy_bool(payload, params, "history")
     for source_key in ("buybox", "rating", "videos", "aplus", "stock"):
@@ -564,6 +564,34 @@ def _alias_csv(params: dict[str, Any], keys: tuple[str, ...], label: str) -> str
     if len(distinct) > 1:
         raise KeepaConfigError(f"不能同时传入不同的 {label}")
     return values[0][0]
+
+
+def _copy_product_stats(target: dict[str, Any], source: dict[str, Any]) -> None:
+    """Product 统计支持最近天数或同格式的日期/毫秒区间，拒绝反向区间。"""
+    value = source.get("stats")
+    if value is None:
+        return
+    text = str(value).strip()
+    if "," not in text:
+        target["stats"] = _required_int(value, "stats", minimum=1)
+        return
+    parts = [part.strip() for part in text.split(",")]
+    try:
+        if len(parts) != 2:
+            raise ValueError("区间必须有两个端点")
+        if all(part.isascii() and part.isdigit() for part in parts):
+            start, end = map(int, parts)
+        else:
+            dates = [date.fromisoformat(part) for part in parts]
+            # 只接受官方 YYYY-MM-DD，避免将紧凑日期误认为 epoch 毫秒。
+            if any(day.isoformat() != part for day, part in zip(dates, parts)):
+                raise ValueError("日期格式应为 YYYY-MM-DD")
+            start, end = [day.toordinal() for day in dates]
+        if start >= end:
+            raise ValueError("起始值必须早于结束值")
+    except ValueError as exc:
+        raise KeepaConfigError("stats 必须为正整数天数或有效的日期/毫秒区间（起始值早于结束值）") from exc
+    target["stats"] = ",".join(parts)
 
 
 def _copy_bool(

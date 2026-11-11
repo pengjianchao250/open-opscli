@@ -34,6 +34,31 @@ def test_product_params_default_history_can_be_disabled():
     assert params["history"] is False
 
 
+@pytest.mark.parametrize("stats", [90, "90", "2026-01-01,2026-03-01", "0,1450915200000"])
+def test_product_stats_accepts_days_dates_and_epoch_intervals(stats):
+    params = get_scenario("product").build_params(
+        params={"asin": "B000000001", "stats": stats, "update": -1}, site="BR"
+    )
+    assert params["stats"] == (90 if stats in (90, "90") else stats)
+    assert params["update"] == -1
+    assert params["domain"] == "12"
+
+
+@pytest.mark.parametrize("stats", [0, -1, True, "2026-02-30,2026-03-01", "2026-03-01,2026-01-01", "1,1", "1,2,3", "2026-01-01,123", "-1,100"])
+def test_product_stats_rejects_invalid_or_reversed_intervals(stats):
+    with pytest.raises(KeepaConfigError, match="stats"):
+        get_scenario("product").build_params(
+            params={"asin": "B000000001", "stats": stats}, site="US"
+        )
+
+
+def test_product_update_rejects_values_below_cache_only():
+    with pytest.raises(KeepaConfigError, match="update"):
+        get_scenario("product").build_params(
+            params={"asin": "B000000001", "update": -2}, site="US"
+        )
+
+
 def test_product_params_allows_up_to_one_hundred_items_with_offers():
     scenario = get_scenario("product")
     params = scenario.build_params(
