@@ -162,7 +162,8 @@ setup(
     name="aukeys-opscli",        # 与 pyproject.toml [project].name 一致
     version=_read_version(),     # 动态读取，保证单一来源
     ext_modules=get_extensions(),
-    packages=find_packages(),
+    # 服务端后台放在 server/，不能随面向用户的 opscli 包分发。
+    packages=find_packages(include=["opscli", "opscli.*"], exclude=["opscli.skills.templates*"]),
     package_data={
         # Skill 模板目录：SKILL.md / VERSION.json / references/*.md / scripts/*.py
         # 这些文件需原样打包进 wheel，供 skills install 命令使用

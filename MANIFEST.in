@@ -3,6 +3,9 @@ include pyproject.toml
 include setup.py
 include README.md
 
+# 独立运营后台仅从服务端源码部署，不进入用户源码发行包。
+prune server
+
 # 保留所有 __init__.py（从源码构建时 Cython 需要包结构）
 recursive-include opscli __init__.py
 

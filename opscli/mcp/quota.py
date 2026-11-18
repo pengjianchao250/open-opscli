@@ -28,14 +28,6 @@ SELLER_SPRITE_ACCESS_TOOLS = frozenset(
         "seller_sprite_listing_analysis_submit",
     }
 )
-# 仅供旧 SQLite 迁移保留历史策略，不作为当前工具的默认映射。
-_LEGACY_XYDC_QUOTA_TOOL_NAMES = (
-    "ext_xydc_get_asin_info",
-    "ext_xydc_get_asin_traffic",
-    "ext_xydc_get_keyword_info",
-    "ext_xydc_get_keyword_asin_analysis",
-)
-XYDC_QUOTA_MIGRATION_ID = "20260909_xydc_trial_tools"
 try:
     BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 except ZoneInfoNotFoundError:
@@ -403,7 +395,6 @@ class SQLiteQuotaStore:
             )
             """
         )
-        self._apply_xydc_policy_migration(conn)
         self._apply_xydc_openapi_policy_migration(conn)
         conn.execute(
             """
@@ -462,40 +453,6 @@ class SQLiteQuotaStore:
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
-        )
-
-    def _apply_xydc_policy_migration(self, conn: sqlite3.Connection) -> None:
-        """保留旧 SQLite 迁移合同，历史策略不覆盖人工配置。"""
-        row = conn.execute(
-            "SELECT migration_id FROM mcp_quota_migrations WHERE migration_id = ?",
-            (XYDC_QUOTA_MIGRATION_ID,),
-        ).fetchone()
-        if row is not None:
-            return
-
-        now = _updated_at_iso(datetime.now(UTC))
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO mcp_quota_policy (
-                tool_name, service, daily_limit, enabled, timezone, created_at, updated_at
-            )
-            VALUES (?, ?, ?, 1, ?, ?, ?)
-            """,
-            [
-                (
-                    tool_name,
-                    "xiyou",
-                    10,
-                    "Asia/Shanghai",
-                    now,
-                    now,
-                )
-                for tool_name in _LEGACY_XYDC_QUOTA_TOOL_NAMES
-            ],
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO mcp_quota_migrations (migration_id, applied_at) VALUES (?, ?)",
-            (XYDC_QUOTA_MIGRATION_ID, now),
         )
 
     def _apply_xydc_openapi_policy_migration(self, conn: sqlite3.Connection) -> None:

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>运营额度管理</title>
+  <link rel="stylesheet" href="static/app.css">
+  <script src="static/app.js" defer></script>
+</head>
+<body>
+  <div id="workspace">
+    <header class="page-header">
+      <div class="heading"><h1>额度管理</h1><span class="date-note">北京时间 · 每日 00:00 更新</span></div>
+      <div class="account"><span id="account"></span><span id="role" class="badge">连接中</span></div>
+    </header>
+    <div class="tabs" role="tablist" aria-label="额度管理内容">
+      <button id="tab-quotas" role="tab" data-view="quotas" aria-selected="true" aria-controls="content">用户额度</button>
+      <button id="tab-policies" role="tab" data-view="policies" aria-selected="false" aria-controls="content" tabindex="-1">服务规则</button>
+      <button id="tab-actions" role="tab" data-view="actions" aria-selected="false" aria-controls="content" tabindex="-1">调整记录</button>
+    </div>
+    <main id="content" role="tabpanel" aria-labelledby="tab-quotas" tabindex="0">
+      <div id="message" role="status" aria-live="polite" hidden></div>
+      <div id="pending-banner" class="notice" hidden>存在一笔结果尚未确认的操作。<button id="resume">查看并重试原操作</button></div>
+      <div id="feature-note" class="notice" hidden>今日临时加额尚未启用。长期日加额和基础规则仍可管理，请联系管理员完成补额功能部署。</div>
+      <form id="filters" class="toolbar">
+        <div class="field"><label for="email">用户邮箱</label><input id="email" type="email" placeholder="精确查询，例如 name@company.com" maxlength="254"></div>
+        <div class="field"><label for="service">服务</label><select id="service"><option value="">全部服务</option></select></div>
+        <div id="extra-filter" class="field"><label for="extra-only">额度范围</label><select id="extra-only"><option value="">全部用户额度</option><option value="true">已设置额外额度</option></select></div>
+        <button class="primary" type="submit">查询</button><button id="clear" type="button">重置筛选</button>
+      </form>
+      <section class="data-panel" aria-labelledby="table-title">
+        <div class="panel-heading"><h2 id="table-title">用户额度明细</h2><button id="refresh">刷新数据</button></div>
+        <p id="scope-note" class="scope-note">基础额度 + 长期日加额 + 今日临时加额 = 今日上限。已用包含运行中预占次数，失败或缓存命中会退回。</p>
+        <div id="table-wrap" class="table-wrap" tabindex="0" aria-label="额度明细表格"></div>
+        <div class="pagination"><span id="record-count"></span><div><button id="previous">上一页</button><span id="page-number"></span><button id="next">下一页</button></div></div>
+      </section>
+      <p class="footnote">同一服务的多个工具共享用量、长期加额和临时加额，基础上限按工具规则计算。卖家精灵专属账号用户按实际账号路由享受无限额，本页展示普通计次规则。</p>
+    </main>
+  </div>
+  <dialog id="adjust-dialog" aria-labelledby="dialog-title">
+    <form id="adjust-form">
+      <div class="dialog-header"><h2 id="dialog-title">调整用户额度</h2><button id="close-dialog" type="button" aria-label="关闭调整窗口">关闭</button></div>
+      <p id="target" class="target"></p>
+      <div class="field"><label for="action">调整方式</label><select id="action"></select></div>
+      <div id="amount-field" class="field"><label id="amount-label" for="amount">增加次数</label><input id="amount" type="number" min="1" max="1000000" step="1" required></div>
+      <div id="preview" class="preview" aria-live="polite"></div>
+      <div class="field"><label for="reason">调整原因</label><textarea id="reason" rows="3" minlength="2" maxlength="500" placeholder="例如：本周竞品调研，今日需要补充查询次数" required></textarea></div>
+      <p id="adjust-error" class="error" role="alert"></p>
+      <div class="dialog-footer"><span>提交后写入操作记录</span><button class="primary" id="submit-adjust" type="submit">确认调整</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
