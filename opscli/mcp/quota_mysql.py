@@ -18,13 +18,13 @@ from opscli.shared.collection_storage.config import MySqlSettings
 
 SCHEMA_VERSION = 1
 
-# 新表迁移完成后，在后台和所有扣额宿主统一启用，兼容未升级的运行库。
+# 临时加额默认开启；未完成建表的部署可显式关闭，正常使用无需配置。
 ENV_DAILY_GRANTS_ENABLED = "OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED"
 
 
 def daily_grants_enabled() -> bool:
-    """返回是否读取运营按北京时间当日发放的临时加额。"""
-    return os.environ.get(ENV_DAILY_GRANTS_ENABLED, "false").strip().lower() in {"1", "true", "yes"}
+    """默认读取运营按北京时间当日发放的临时加额，支持显式关闭。"""
+    return os.environ.get(ENV_DAILY_GRANTS_ENABLED, "true").strip().lower() in {"1", "true", "yes"}
 
 
 class MySqlQuotaStore:
