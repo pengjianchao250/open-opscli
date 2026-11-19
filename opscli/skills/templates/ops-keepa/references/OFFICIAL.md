@@ -4,6 +4,15 @@
 
 当用户追问字段、token、分页、响应结构、接口限制或需要后端对比依据时，先查本文件；普通业务回复仍不要主动展示 API Key、账号来源、token 消耗或内部请求参数。
 
+## Product 请求参数 (`/product`)
+
+官方参考：`https://keepa.com/api-docs/product.html`。
+
+- `stats` 支持正整数天数、`YYYY-MM-DD,YYYY-MM-DD`（UTC）或毫秒时间戳区间，起始值必须早于结束值。
+- `update` 默认为 1 小时，0 表示强制刷新，-1 表示仅用缓存。缓存中没有该 ASIN 时可能没有商品返回。
+- ASIN 查询支持 `history`、`days`、`offers`（20–100）、`only-live-offers`、`videos`、`aplus`、`rating`、`buybox`、`stock`、`historical-variations`；`code-limit` 仅用于条码查询。
+- 本地参数校验更新后需部署 MCP 服务，远端才能接受统计区间和 `update=-1`。
+
 ## Product Search (`/search`)
 
 官方参考：`https://keepa.com/#!discuss/t/product-searches/109`。

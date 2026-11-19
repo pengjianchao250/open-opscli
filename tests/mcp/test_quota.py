@@ -164,10 +164,6 @@ def test_sqlite_quota_store_initializes_default_policy_table(tmp_path):
         ).fetchall()
 
     assert rows == [
-        ("ext_xydc_get_asin_info", "xiyou", 10, 1, "Asia/Shanghai"),
-        ("ext_xydc_get_asin_traffic", "xiyou", 10, 1, "Asia/Shanghai"),
-        ("ext_xydc_get_keyword_asin_analysis", "xiyou", 10, 1, "Asia/Shanghai"),
-        ("ext_xydc_get_keyword_info", "xiyou", 10, 1, "Asia/Shanghai"),
         ("ext_xydc_openapi_call", "xiyou", 10, 1, "Asia/Shanghai"),
         ("keepa_run", "keepa", 200, 1, "Asia/Shanghai"),
         ("seller_sprite_listing_analysis_submit", "seller_sprite", 5, 1, "Asia/Shanghai"),
@@ -214,27 +210,29 @@ def test_sqlite_quota_store_does_not_overwrite_existing_policy_table(tmp_path):
         ).fetchall()
 
     assert rows == [
-        ("ext_xydc_get_asin_info", 10),
-        ("ext_xydc_get_asin_traffic", 10),
-        ("ext_xydc_get_keyword_asin_analysis", 10),
-        ("ext_xydc_get_keyword_info", 10),
         ("ext_xydc_openapi_call", 10),
         ("seller_sprite_run", 100),
     ]
 
 
-def test_xydc_policy_migration_runs_once_and_preserves_manual_deletion(tmp_path):
+def test_xydc_openapi_migration_preserves_manual_policy_and_deletion(tmp_path):
     db_path = tmp_path / "quota.sqlite3"
     store = SQLiteQuotaStore(db_path)
-    _run(store.get_policy("ext_xydc_get_asin_info"))
+    assert _run(store.get_policy("ext_xydc_openapi_call")).daily_limit == 10
     with sqlite3.connect(db_path) as conn:
         conn.execute(
-            "DELETE FROM mcp_quota_policy WHERE tool_name = 'ext_xydc_get_asin_info'"
+            "UPDATE mcp_quota_policy SET daily_limit = 37 WHERE tool_name = 'ext_xydc_openapi_call'"
+        )
+    assert _run(SQLiteQuotaStore(db_path).get_policy("ext_xydc_openapi_call")).daily_limit == 37
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "DELETE FROM mcp_quota_policy WHERE tool_name = 'ext_xydc_openapi_call'"
         )
 
-    policy = _run(store.get_policy("ext_xydc_get_asin_info"))
-
-    assert policy is None
+    assert _run(SQLiteQuotaStore(db_path).get_policy("ext_xydc_openapi_call")) is None
+    with sqlite3.connect(db_path) as conn:
+        # 即使旧试用迁移从未登记，也不能在重复连接时补建废弃工具策略。
+        assert conn.execute("SELECT tool_name FROM mcp_quota_policy WHERE service = 'xiyou'").fetchall() == []
 
 
 def test_limiter_refunds_failed_call_and_records_failure():

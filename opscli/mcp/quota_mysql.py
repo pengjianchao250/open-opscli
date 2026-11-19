@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -15,8 +16,15 @@ from opscli.mcp.quota import (
 )
 from opscli.shared.collection_storage.config import MySqlSettings
 
-
 SCHEMA_VERSION = 1
+
+# 临时加额默认开启；未完成建表的部署可显式关闭，正常使用无需配置。
+ENV_DAILY_GRANTS_ENABLED = "OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED"
+
+
+def daily_grants_enabled() -> bool:
+    """默认读取运营按北京时间当日发放的临时加额，支持显式关闭。"""
+    return os.environ.get(ENV_DAILY_GRANTS_ENABLED, "true").strip().lower() in {"1", "true", "yes"}
 
 
 class MySqlQuotaStore:
@@ -68,6 +76,7 @@ class MySqlQuotaStore:
                 policy,
                 identity_type,
                 identity_key,
+                now=now,
             )
             calls, failures = self._lock_daily_record(
                 cursor,
@@ -135,6 +144,7 @@ class MySqlQuotaStore:
                 policy,
                 identity_type,
                 identity_key,
+                now=now,
             )
             calls, failures = self._lock_daily_record(
                 cursor,
@@ -230,6 +240,7 @@ class MySqlQuotaStore:
                 policy,
                 identity_type,
                 identity_key,
+                now=now,
             )
             calls, failures = self._lock_daily_record(
                 cursor,
@@ -368,6 +379,8 @@ class MySqlQuotaStore:
         policy: QuotaPolicy,
         identity_type: str,
         identity_key: str,
+        *,
+        now: datetime | None = None,
     ) -> int:
         if identity_type != "email":
             return policy.daily_limit
@@ -380,7 +393,20 @@ class MySqlQuotaStore:
             (policy.service, identity_key.strip().lower()),
         )
         row = cursor.fetchone()
-        return policy.daily_limit + int(row.get("bonus_daily_limit") or 0) if row else policy.daily_limit
+        effective_limit = policy.daily_limit + int(row.get("bonus_daily_limit") or 0) if row else policy.daily_limit
+        if daily_grants_enabled():
+            # 与本次预占/退款使用同一个时间，避免零点附近把前一天赠额带入次日。
+            day = (now or datetime.now(UTC)).astimezone(BEIJING_TZ).date()
+            cursor.execute(
+                """
+                SELECT amount FROM mcp_quota_grants_daily
+                WHERE service = %s AND email = %s AND quota_day = %s
+                """,
+                (policy.service, identity_key.strip().lower(), day),
+            )
+            grant = cursor.fetchone()
+            effective_limit += int(grant.get("amount") or 0) if grant else 0
+        return effective_limit
 
     def _connect(self) -> Any:
         if not self.settings.configured:

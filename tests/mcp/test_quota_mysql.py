@@ -10,6 +10,12 @@ from opscli.mcp.quota_mysql import MySqlQuotaStore
 from opscli.shared.collection_storage.config import MySqlSettings
 
 
+@pytest.fixture(autouse=True)
+def default_grants_environment(monkeypatch):
+    """测试默认开启行为，不受开发机遗留环境变量影响。"""
+    monkeypatch.delenv("OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED", raising=False)
+
+
 class FakeCursor:
     def __init__(self, responses):
         self.responses = list(responses)
@@ -61,7 +67,7 @@ def _store(connection):
 
 
 def test_mysql_quota_reserve_locks_and_updates_daily_record():
-    connection = FakeConnection([None, {"calls": 0, "failures": 0}])
+    connection = FakeConnection([None, None, {"calls": 0, "failures": 0}])
     store = _store(connection)
 
     allowed, snapshot = asyncio.run(
@@ -83,7 +89,7 @@ def test_mysql_quota_reserve_locks_and_updates_daily_record():
 
 
 def test_mysql_quota_reserve_rejects_at_limit_without_increment():
-    connection = FakeConnection([None, {"calls": 5, "failures": 2}])
+    connection = FakeConnection([None, None, {"calls": 5, "failures": 2}])
     store = _store(connection)
 
     allowed, snapshot = asyncio.run(
@@ -106,7 +112,7 @@ def test_mysql_quota_reserve_rejects_at_limit_without_increment():
 
 
 def test_mysql_quota_refund_failure_decrements_and_records_failure():
-    connection = FakeConnection([None, {"calls": 2, "failures": 1}])
+    connection = FakeConnection([None, None, {"calls": 2, "failures": 1}])
     store = _store(connection)
 
     snapshot = asyncio.run(
@@ -267,3 +273,60 @@ def test_default_quota_store_rejects_unknown_backend(monkeypatch):
 
     with pytest.raises(ValueError, match="OPSCLI_MCP_QUOTA_BACKEND"):
         quota_module._default_quota_store()
+
+
+@pytest.mark.parametrize("setting", [None, "true"])
+@pytest.mark.parametrize("operation,expected_used", [("reserve", 101), ("snapshot", 100),
+                                                    ("refund_failure", 99), ("refund_cached_call", 99)])
+def test_mysql_temporary_grant_applies_to_all_accounting_paths(monkeypatch, operation, expected_used, setting):
+    """预占、快照、失败和缓存退款都使用同一个有效额度公式。"""
+    if setting is not None:
+        monkeypatch.setenv("OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED", setting)
+    connection = FakeConnection([{"bonus_daily_limit": 25}, {"amount": 40}, {"calls": 100, "failures": 0}])
+    store = _store(connection)
+    result = asyncio.run(getattr(store, operation)(QuotaPolicy("keepa_run", "keepa", 100), "email:user@example.com"))
+    snapshot = result[1] if operation == "reserve" else result
+    assert snapshot["limit"] == 165
+    assert snapshot["used"] == expected_used
+    grant_query = next((sql, params) for sql, params in connection.cursor_instance.executions
+                       if "FROM mcp_quota_grants_daily" in sql)
+    assert grant_query[1][:2] == ("keepa", "user@example.com")
+
+
+def test_mysql_daily_grants_can_be_explicitly_disabled(monkeypatch):
+    """显式关闭时不查询临时加额表。"""
+    monkeypatch.setenv("OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED", "false")
+    connection = FakeConnection([None, {"calls": 0, "failures": 0}])
+    asyncio.run(_store(connection).reserve(QuotaPolicy("keepa_run", "keepa", 100), "email:user@example.com"))
+    assert not any("mcp_quota_grants_daily" in sql for sql, _ in connection.cursor_instance.executions)
+
+
+def test_mysql_grants_use_exact_beijing_business_day(monkeypatch):
+    """UTC 16:00 切换到北京时间次日，临时加额按同一请求日期查询。"""
+    from datetime import UTC, date, datetime
+    monkeypatch.setenv("OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED", "true")
+    for moment, expected in [(datetime(2026, 11, 17, 15, 59, tzinfo=UTC), date(2026, 11, 17)),
+                             (datetime(2026, 11, 17, 16, tzinfo=UTC), date(2026, 11, 18))]:
+        cursor = FakeCursor([None, None])
+        value = MySqlQuotaStore._effective_daily_limit(
+            cursor, QuotaPolicy("keepa_run", "keepa", 100), "email", " User@Example.COM ", now=moment,
+        )
+        assert value == 100
+        assert cursor.executions[-1][1] == ("keepa", "user@example.com", expected)
+
+
+def test_mysql_missing_grant_table_fails_closed_when_enabled(monkeypatch):
+    """启用后缺表不得静默忽略运营已发额度或绕过限额。"""
+    monkeypatch.setenv("OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED", "true")
+    connection = FakeConnection([None])
+    original = connection.cursor_instance.execute
+
+    def execute(sql, params=None):
+        if "FROM mcp_quota_grants_daily" in sql:
+            raise RuntimeError("table missing")
+        original(sql, params)
+
+    connection.cursor_instance.execute = execute
+    with pytest.raises(QuotaUnavailableError, match="table missing"):
+        asyncio.run(_store(connection).reserve(QuotaPolicy("keepa_run", "keepa", 100), "email:user@example.com"))
+    assert connection.rolled_back

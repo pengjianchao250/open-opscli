@@ -1,0 +1,19 @@
+[Unit]
+Description=Aukeys Quota Admin
+After=network.target
+
+[Service]
+Type=simple
+User=opscli
+WorkingDirectory=/opt/open-opscli
+EnvironmentFile=/etc/opscli/quota-admin.env
+ExecStart=/opt/open-opscli/.venv/bin/python -m server.quota_admin
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

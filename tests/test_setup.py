@@ -17,7 +17,7 @@ def _fake_build_modules(monkeypatch, captured: dict) -> None:
 
     setuptools_module = ModuleType("setuptools")
     setuptools_module.setup = lambda **kwargs: captured.update(kwargs)
-    setuptools_module.find_packages = lambda: []
+    setuptools_module.find_packages = lambda **kwargs: captured.update(package_discovery=kwargs) or []
     setuptools_command_module = ModuleType("setuptools.command")
     setuptools_build_py_module = ModuleType("setuptools.command.build_py")
     setuptools_sdist_module = ModuleType("setuptools.command.sdist")
@@ -46,6 +46,7 @@ def test_editable_build_skips_cython_without_environment_override(monkeypatch) -
     runpy.run_path(str(Path(__file__).parents[1] / "setup.py"), run_name="__main__")
 
     assert captured["ext_modules"] == []
+    assert captured["package_discovery"]["include"] == ["opscli", "opscli.*"]
 
 
 def test_production_extension_discovery_uses_c_fallback_and_keeps_exclusions(
