@@ -34,7 +34,7 @@ def test_ops_app_build_spec_has_consistent_metadata() -> None:
 
     assert "name: ops-app-build-spec" in skill.split("---", 2)[1]
     assert 'display_name: "Ops App Build"' in openai
-    assert version == {"name": "ops-app-build-spec", "version": "v0.0.29"}
+    assert version == {"name": "ops-app-build-spec", "version": "v0.0.32"}
     assert not (SKILL_DIR / "references" / "backend-standard.md").exists()
 
 
@@ -139,11 +139,11 @@ def test_ops_app_build_spec_clones_detaches_and_recognizes_template() -> None:
     skill = _read("SKILL.md")
 
     for required in (
-        "http://10.1.13.143:3000/aukeys-admin/template",
+        "http://120.76.218.247:3000/ops-admin/template",
         "分支：`master`",
         'opscli app clone-template "<project-directory>" --json',
         "成功后立即删除项目根目录 `.git` 并验证其不存在",
-        'opscli app create "<app-name>" --path "<project-directory>" --json',
+        'opscli app create "<app-name>" --path "<project-directory>" --persistent-data-isolation "<Y|N>" --json',
         'opscli app init "<project-directory>" --json',
         "clone 并脱离模板 Git 元数据、`create` 和 `init` 是开始开发前连续执行的必需步骤",
         "origin` 不指向统一模板仓库",
@@ -164,14 +164,15 @@ def test_ops_app_build_spec_clones_detaches_and_recognizes_template() -> None:
     assert "slug、仓库、Owner 和 Git 信息只保留在本地 binding" in deployment
 
     assert skill.index('opscli app clone-template "<project-directory>" --json') < skill.index(
-        'opscli app create "<app-name>" --path "<project-directory>" --json'
+        'opscli app create "<app-name>" --path "<project-directory>" --persistent-data-isolation "<Y|N>" --json'
     )
     assert skill.index(
-        'opscli app create "<app-name>" --path "<project-directory>" --json'
+        'opscli app create "<app-name>" --path "<project-directory>" --persistent-data-isolation "<Y|N>" --json'
     ) < skill.index('opscli app init "<project-directory>" --json')
     assert skill.index('opscli app init "<project-directory>" --json') < skill.index(
         "开发前读取目标项目的"
     )
+    assert "必须取得明确的 Y/N 答案，不能代选" in skill
 
 
 def test_ops_app_build_spec_requires_git_environment_gate() -> None:
@@ -371,11 +372,38 @@ def test_ops_app_build_spec_keeps_generic_migration_rules() -> None:
         "源目录只读",
         "origin_type=migration_copy",
         "migration_id",
+        "不得加入 AppHub 服务端合同",
+        "adaptation-manifest.json",
+        "adaptation_status=ready",
+        "delivery_ready=true",
+        "migration_integrity",
+        "dual_runtime",
+        "release_gate",
+        "validation-manifest.json",
+        "push_on_success",
+        "两个轻量冒烟",
+        "--require-parity",
+        "默认不跑完整 E2E",
+        "不重装依赖",
+        "Node-only、Python-only 和 Dockerfile 原生入口都可以成立",
+        "不要求同时存在前端和后端目录",
+        "`app.yaml`、`Dockerfile`、`.dockerignore` 和 `.gitignore`",
+        "不要求 Nixpacks、FastAPI、`backend/app.py`、`frontend/package.json` 或 `backend.app:app`",
+        "项目专属 Dockerfile",
+        "证据不足时必须进入人工适配",
+        "Corepack 能从该 manifest 所在目录解析 `packageManager`",
+        "不得使用 `pmOnFail=ignore` 绕过版本合同",
+        "opscli app migrate resume",
+        "普通项目相同的 `app.yaml` 身份与 AppHub 生产门禁",
         "startup_manual_required",
         "convert-legacy",
         "普通新建项目行为",
+        "普通新建项目继续使用原有模板克隆、`app create/init/push` 逻辑",
     ):
         assert required in content
+
+    assert "推送前至少确认 `backend/app.py`、`frontend/package.json`" not in migration
+    assert "前后端均识别成功：`startup_status=ready`" not in migration
 
     for required in (
         "## 任务分流",
@@ -411,8 +439,10 @@ def test_ops_app_build_spec_requires_command_driven_migration_gates() -> None:
         ".opscli/migration/current.json",
         "copy-manifest.json",
         "startup-manifest.json",
+        "adaptation-manifest.json",
         "scripts/start_app.py",
         "opscli app migrate scan-startup",
+        "opscli app migrate resume",
         "opscli app migrate verify",
         "opscli app migrate convert-legacy",
         "startup_manual_required",
@@ -424,8 +454,10 @@ def test_ops_app_build_spec_requires_command_driven_migration_gates() -> None:
     ):
         assert required in content
 
+    assert "在请求中带上 `origin_type=migration_copy`、`migration_id`" not in content
+
 def test_ops_app_build_spec_keeps_current_deployment_contract() -> None:
-    """源码交付必须保持当前 AppHub 单应用合同。"""
+    """普通新建保持模板合同，迁移改用 Dockerfile 发布合同。"""
     deployment = _read("references/deployment-standard.md")
 
     for required in (
@@ -454,6 +486,10 @@ def test_ops_app_build_spec_keeps_current_deployment_contract() -> None:
         "https://ops.mcp.xenkee.com",
         "https://mcp.ops.aukeyit.com",
         "部署配置不得注入共享 API Key",
+        "普通新建及标准模板项目",
+        "源码复制迁移由根目录 Dockerfile 定义生产入口",
+        "不强制使用 FastAPI 或该模块路径",
+        "迁移项目保留原依赖体系",
     ):
         assert required in deployment
 
@@ -466,6 +502,18 @@ def test_ops_app_build_spec_keeps_current_deployment_contract() -> None:
         "entrypoint: backend/app.py",
     ):
         assert obsolete not in deployment
+
+
+def test_failed_app_creation_requires_new_user_instruction_for_retry() -> None:
+    skill = _read("SKILL.md")
+    deployment = _read("references/deployment-standard.md")
+    migration = _read("references/migration-standard.md")
+    assert "不能自行加上此参数" in skill
+    assert "只有用户在新的指令中明确要求重试" in skill
+    assert "app create <name> --path <project> --persistent-data-isolation <Y|N> --retry-create" in skill
+    assert "migrate resume --target <project> --retry-create" in skill
+    assert "默认重复运行 `create` 或迁移恢复也不会重发 POST" in deployment
+    assert "不得自动加参数或换目录重新创建" in migration
 
 
 def test_ops_app_build_spec_backend_template_is_project_entry() -> None:
@@ -513,7 +561,7 @@ def test_ops_app_build_spec_is_declared_and_installable(tmp_path: Path) -> None:
 
     manager = SkillsManager(registry_path=tmp_path / "registry.json")
     templates = {item["name"]: item for item in manager.list_templates()}
-    assert templates["ops-app-build-spec"]["version"] == "v0.0.29"
+    assert templates["ops-app-build-spec"]["version"] == "v0.0.32"
 
     result = manager.install("ops-app-build-spec", skills_dir=str(tmp_path / "skills"))
     installed = Path(result.to_dict()["installed_paths"][0]["path"])
@@ -527,9 +575,11 @@ def test_ops_app_build_spec_is_declared_and_installable(tmp_path: Path) -> None:
         "references/data-access-standard.md",
         "references/git-environment-standard.md",
         "references/migration-standard.md",
+        "references/migration-validation-contract.md",
         "references/deployment-standard.md",
         "scripts/clone_template.py",
         "scripts/validate_frontend_contracts.py",
+        "scripts/validate_migration_contract.py",
         "assets/backend/AGENTS.md",
         "assets/backend/CLAUDE.md",
     ):

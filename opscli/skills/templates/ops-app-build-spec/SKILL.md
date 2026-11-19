@@ -5,9 +5,9 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 
 # OPS 应用模板开发
 
-统一模板仓库：`http://10.1.13.143:3000/aukeys-admin/template`，分支：`master`。模板提供应用代码和发布资产，Skill 维护跨项目开发规则；不另建脚手架。
+统一模板仓库：`http://120.76.218.247:3000/ops-admin/template`，分支：`master`。模板提供应用代码和发布资产，Skill 维护跨项目开发规则；不另建脚手架。
 
-本 Skill 中“站点”和“看板”含义相同，均指完整的 AppHub 应用项目；正文统一优先使用“看板”。“新建”继续使用模板克隆流程；“迁移”专指源码复制迁移流程，不复制模板、不执行完整重构、不在源目录修改业务源码。迁移目标必须是与源目录隔离的新目录，迁移后的源码尽可能保持原样，仅新增迁移标识、AppHub/Git 元数据、启动脚本和必要的本地忽略规则。
+本 Skill 中“站点”和“看板”含义相同，均指完整的 AppHub 应用项目；正文统一优先使用“看板”。“新建”继续使用模板克隆流程；“迁移”专指源码复制迁移流程，不复制模板、不执行完整重构、不在源目录修改业务源码。迁移目标必须是与源目录隔离的新目录，迁移后的源码尽可能保持原样，仅在目标副本建立本地迁移状态和最小 AppHub 适配层。
 
 ## Git 基础门禁
 
@@ -33,7 +33,7 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 | 后端调用 opscli SDK 或 REST                | [opscli 接入规范](references/opscli-integration-standard.md)                             |
 | 页面需要真实业务数据                       | [数据访问规范](references/data-access-standard.md)，按其要求使用 `$ops-app-data-builder` |
 | Git 检测、安装、权限申请或环境排错         | [Git 环境规范](references/git-environment-standard.md)                                   |
-| 源码复制迁移或迁移后补齐运行规范             | [迁移规范](references/migration-standard.md)                                             |
+| 源码复制迁移或迁移后补齐运行规范           | [迁移规范](references/migration-standard.md)、[迁移验证合同](references/migration-validation-contract.md) |
 | 创建应用、绑定仓库、提交源码或检查交付条件 | [源码交付规范](references/deployment-standard.md)                                        |
 
 首次接手或相关文件变化时，读取项目 `AGENTS.md`、`README.md` 和 `docs/apphub-contract.md`；进入子目录时读取适用的项目规则。后端改动与接口变化再核对 `backend/CLAUDE.md`、受影响路由、Pydantic Schema 和 OpenAPI；纯样式改动不额外读取后端全文。普通开发不读取 `assets/backend/` 中的全文规范。
@@ -46,12 +46,15 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 
 ### 源码复制迁移门禁
 
-1. 明确源项目目录和迁移目标根目录；目标未明确时由 `opscli app migrate start` 在当前对话目录创建 `app-hub-source-时间戳`。
-2. 执行 `opscli app migrate start --source "<source-project>" [--target-root "<target-root>"] --json`，命令完成源码复制、迁移标识、AppHub create 和 Git init。
-3. 通过 `opscli app migrate status --target "<target-project>" --json` 查看状态；通过 `opscli app migrate verify --target "<target-project>" --json` 验证源目录未变更、目标隔离、复制清单、启动清单、Git 和绑定状态。
-4. 前后端启动方式变更或未识别时执行 `opscli app migrate scan-startup --target "<target-project>" --json`；未知启动方式允许完成迁移，但必须标记 `startup_manual_required`。
-5. 发现旧的模板重构迁移状态时，先执行 `opscli app migrate convert-legacy --target "<target-project>" --json`，命令只备份并转换状态，不修改业务源码。
-6. 迁移项目推送仍使用 `opscli app push`，但只走迁移专用门禁；普通新建项目继续使用原有 `app create/init/push` 逻辑。
+1. 明确源项目目录和迁移目标根目录，并从源项目真实文档、包脚本和启动入口记录本地运行基线、可复用依赖环境与风险触发项；包内存在多个入口时以 README、DEPLOY 和入口脚本确定真实业务入口，已有编排器时复用编排器；源目录只读。
+2. 执行 `opscli app migrate start --source "<source-project>" [--target-root "<target-root>"] --json`，命令复制源码、写入本地迁移标识、建立最小适配层；只有启动与适配证据明确时才继续普通 AppHub create 和 Git init。
+3. 通过 `opscli app migrate status --target "<target-project>" --json` 查看状态；通过 `opscli app migrate verify --target "<target-project>" --json` 验证源目录未变更、目标隔离、复制/启动/适配清单、`app.yaml` 身份、Git 和 binding。
+4. 按 [迁移验证合同](references/migration-validation-contract.md) 执行 `migration_integrity`、`dual_runtime`、`release_gate` 三项合同。`dual_runtime` 默认仅执行原本地入口和 AppHub 薄适配入口两个轻量冒烟；只有修改业务/API 语义、公共路径、SPA/WebSocket、存储、后台任务、进程模型或业务执行链路时，才启用 `--require-parity` 定向检查业务一致性。缺少发布资产时不得进入 push。
+5. 验证阶段优先复用已有 `.venv`、`node_modules`、pnpm store 和构建缓存；锁文件与依赖声明未变化时不重装依赖，生产构建同一轮最多一次，相同命令复用结果，默认不跑完整 E2E。任一合同失败时只修改目标副本并定向复验，直到 `release_ready=true`；业务重写、数据删除、敏感权限变化和外部阻塞必须停止并说明。
+6. 前后端启动方式变更或未识别时执行 `opscli app migrate scan-startup --target "<target-project>" --json`；人工补齐后执行 `opscli app migrate resume --target "<target-project>" --json`，不得手工伪造状态。
+7. 发现旧的模板重构迁移状态时，先执行 `opscli app migrate convert-legacy --target "<target-project>" --json`，命令只备份并转换状态，不修改业务源码。
+8. 用户已在本轮授权 `push_on_success` 且最终文件范围未变化时，`release_ready=true` 后执行 `opscli app push --wait --json`；未授权时停在验证通过状态。按本次提交 SHA 等待发布结果。
+9. 上述入口识别、启动模式、清单、验证器和 push 前指纹门禁只适用于 `origin_type=migration_copy`；普通新建项目继续使用原有模板克隆、`app create/init/push` 逻辑，不扫描业务入口，不生成也不读取迁移验证清单。
 ### AppHub 真实取数交付门禁
 
 页面需要 OPS、Keepa 或 SellerSprite 数据时，必须委托 `$ops-app-data-builder` 完成“需求识别 → 正式查询尝试 → 合同固化 → 业务 API/页面接入”的闭环。业务范围已经足够明确时，不得因为用户没有提供 dataset、field、scenario 或轮询参数而停止；这些技术细节由对应查询 Skill 验证并回填。
@@ -69,7 +72,7 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 
 ## 新项目
 
-1. 确认 Git 基础门禁已通过，再确认应用展示名称和目标目录不存在或为空。
+1. 确认 Git 基础门禁已通过，再确认应用展示名称和目标目录不存在或为空。创建前询问创建人：“当前站点是否启用持久化业务数据按用户隔离？是（Y）：业务记录、快照和加工结果按访问者分别保存和读取；否（N）：拥有站点访问权限的成员共享这些数据，可能看到创建人基于自身 OPS 权限保存的结果。页面结构和 OPS 实时查询不受影响。”必须取得明确的 Y/N 答案，不能代选。
 2. 使用 `opscli` 正式命令克隆模板；Git 检测、模板 clone 和模板根 `.git` 清理均由 `opscli` 自身运行时完成：
 
    ```bash
@@ -81,7 +84,7 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 3. 模板准备成功后立即创建 AppHub 应用并写入本地 binding：
 
    ```bash
-   opscli app create "<app-name>" --path "<project-directory>" --json
+   opscli app create "<app-name>" --path "<project-directory>" --persistent-data-isolation "<Y|N>" --json
    ```
 
 4. `create` 成功后立即初始化全新 Git 仓库并绑定业务仓库：
@@ -99,7 +102,7 @@ clone 并脱离模板 Git 元数据、`create` 和 `init` 是开始开发前连�
 
 应用唯一身份是严格匹配 `^[0-9A-Za-z]{5}$`、区分大小写的 `app_id`。只接受 schema v4 的 `.opscli/app.json`；v1、v2、v3、`site_name/site_id/created_by` 旧字段、非法 ID 或缺失环境标识时立即停止，不迁移、不备份替换。仅在目录完全没有 binding 时，核对平台应用 ID 后执行 `opscli app init "<project-directory>" --app-id "<app_id>" --json`。`--app` 仅核对 slug，不能查询、选择、恢复或创建应用。
 
-创建超时或失败后，在原目录使用相同名称、账号和环境重试 `create`；保留 `.opscli/creation.json` 的本地创建意图和并发保护记录，但不得把其中 UUID 作为 `Idempotency-Key` 发送给 AppHub。服务端按同一 owner 和 slug 幂等重入。真实 `app_id` 同时写入 `app.yaml` 和本地 binding；slug 只保留在 AppHub 与 binding 中。仓库地址只使用平台返回的 `repo_url`，不得从 slug 拼接。
+创建超时或失败后立即停止创建流程，报告错误码、`request_id` 和核对方式。AppHub 可能已登记应用；同一账号和 slug 的再次 POST 可能产生新的 `app_id`，不得依据服务端或客户端“幂等重试”提示自行重跑 `create`、`migrate resume`，也不得换目录重跑 `migrate start`。先在 AppHub 核对是否已有 `app_id`；已有应用优先用明确 ID 恢复。只有用户在新的指令中明确要求重试，且原目标目录存在未完成创建记录时，才在原目录以原 Y/N 选择执行一次 `opscli app create <name> --path <project> --persistent-data-isolation <Y|N> --retry-create`，或 `opscli app migrate resume --target <project> --retry-create`；不能自行加上此参数，也不能因为一次人工重试失败就继续自动重试。创建意图 UUID 只在本地用于防重复，不作为 `Idempotency-Key` 发送。真实 `app_id` 同时写入 `app.yaml` 和本地 binding；仓库地址只使用平台返回的 `repo_url`。
 
 Git 凭据由 `app init` 和 `app push` 自动恢复：现有凭据探测成功时直接复用；明确属于认证失败时，平台未绑定凭据则首次签发，平台已绑定凭据则自动请求服务端轮换。非认证类 Git 失败不得触发凭据刷新，用户无需操作或理解轮换参数。
 
@@ -140,8 +143,10 @@ Git 凭据由 `app init` 和 `app push` 自动恢复：现有凭据探测成功�
 ## 本地开发预览
 
 - 用户明确提出“本地启动当前项目”“本地预览”“启动开发环境”或“边改边看”等请求时，视为已授权启动本地服务，统一调用 `opscli app dev <project-root>`。
-- 不得绕过 `opscli app dev` 直接调用 `uvicorn`、`npm run dev` 或 `pnpm dev`；该命令负责生成和校验 `.env`、准备依赖、启动后端 reload 与前端 Vite 热更新，并在失败时阻止服务继续启动。
+- 不得绕过 `opscli app dev` 直接调用 `uvicorn`、`npm run dev` 或 `pnpm dev`；模板项目由该命令生成和校验 `.env`、准备依赖、启动后端 reload 与前端 Vite 热更新，并在失败时阻止服务继续启动。
+- 源码复制迁移项目按迁移清单分流：已有 FastAPI 迁移流程保持不变；无 backend 的 Node 单服务项目复用已记录的 dev 脚本、包管理器和工作目录，不要求补造 backend/frontend、拉取模板或创建 Python 环境。已有 node_modules 时不重装，不执行生产 build；不支持或已漂移的入口按错误提示重新扫描，不擅自改写清单或业务源码。
 - 默认启动由命令从后端 `8035`、前端 `5173` 起自动选择空闲端口；不得为释放默认端口而停止、重启或干扰其他项目，也不得在命令正常工作时手动猜测端口。用户显式指定端口时遵循命令的严格校验结果。
+- Node 单服务默认从 `5173` 起选择空闲端口，只报告一个实际访问地址；`--frontend-port` 和 `--backend-port` 是该服务端口的别名，同时指定时必须一致。单服务状态使用 schema 2，`frontend_url` 与 `app_url` 相同、`backend_url=null`；模板及已有 FastAPI 迁移状态继续兼容 schema 1。
 - 启动成功后向用户报告命令实际输出的前后端 URL，不得仍按默认端口回复。
 - 启动器输出 URL 后，必须另行执行 `opscli app dev-status <project-root> --json` 验证归属；只有 `success=true`、`running=true`、`identity_verified=true` 且 `project_root` 与当前项目解析后的绝对路径一致时，才能报告“当前项目正在运行”。
 - 单独请求健康检查得到 HTTP 200、发现端口可连接、看到浏览器已有页面或复用旧标签页，都不能证明服务属于当前项目；不得据此把其他项目或后来复用同一端口的进程认领为当前项目。
@@ -154,16 +159,18 @@ Git 凭据由 `app init` 和 `app push` 自动恢复：现有凭据探测成功�
 - 按改动运行相关行为测试；Bug 修复应有能复现问题的验证。文案、间距等低风险改动不机械新增测试。已有无关失败要说明，不删测试以换取通过。
 - 源码交付前按部署规范执行前端测试、生产构建及项目合同要求的检查；命令取实际项目，不能编造尚不存在的 `lint/typecheck`。
 - 页面主流程、布局、真实联调、平台环境分别需要对应证据；构建通过不能代替浏览器或线上验收。
-- 提交前重新读取部署规范，确认本次完整文件范围、binding 与目标仓库。用户明确授权后执行 `opscli app push "<project-directory>" --message "<summary>"`；不绕过它直接 Push，不创建第二条 release。
+- 提交前重新读取部署规范，确认本次完整文件范围、binding 与目标仓库。用户明确授权后执行 `opscli app push "<project-directory>" --message "<summary>" --wait --json`；不绕过它直接 Push，不创建第二条 release。
 - push 成功只表示源码到达远端。线上构建、发布、健康状态和回滚由 AppHub 处理，没有平台证据时不得报告已部署。
-- `opscli app push` 返回 `pushed=true` 时，Codex 最终回复统一原样使用：“推送成功；运营系统将自动部署并发布当前站点，您可以前往运营系统查看发布状态、或进行站点权限设置。”该提示描述后续异步流程，不表示当前已经部署或发布成功。
+- `pushed=true` 后先提示正在等待本次提交的发布结果；每 15 秒的同阶段查询不逐条向对话发消息。只有本次 SHA 为当前线上 healthy 版本时，最终回复使用 `预览地址：[完整 entry_url](完整 entry_url)`，链接文字和目标均为完整 URL。
+- 本次发布失败时给出错误码、简短摘要和 SHA，并分别返回可点击的“查看完整构建日志”和“查看发布诊断”文件链接。只链接结果中实际存在的 `build_log_attachment`、`diagnosis_attachment` 绝对路径；部署前未生成构建日志，或任一附件不可用时明确说明，不伪造链接。超时不判失败，提示用户在运营系统“应用 → 我的应用管理”查看，或运行 `opscli app deployment wait <project-root> --commit <sha> --json` 再等 20 分钟。
+- 查询错误、被后续提交覆盖或本次 healthy 但已非当前版本时，说明实际状态和 SHA；不返回可能指向其他版本的应用链接。
 - `opscli app push` 返回 `pushed=false` 时，说明远端源码已是最新版本；按命令结果说明无需重复推送，不使用上述成功提示。
 
 ## 错误与输出
 
 模板克隆或 Git 清理失败时保留原始错误并停止新建流程；合同无法核实时保留已验证部分，不伪造实现。源码复制迁移无法完成复制、身份、启动或 Git 门禁时保留源目录只读，报告失败状态，不改写业务源码。
 
-`opscli` CLI 或相关 MCP 工具失败时，立即按 `ops-feedback` 规范提交结构化反馈并返回 `feedback_uuid`；认证未授权、用户取消和五分钟内已反馈的同一错误除外。
+`opscli` CLI 或相关 MCP 工具的同一报错指纹在本会话出现第 3 次时，按 `ops-feedback` 规范提交结构化反馈并返回 `feedback_uuid`；预期认证状态、用户取消和已反馈的重复错误除外。
 
 先判断用户意图是新建、已有项目开发还是源码复制迁移。源码复制迁移时读取唯一的迁移规范，在独立目标目录复制源码并最小适配；源目录保持只读，不自动重构业务源码。
 
@@ -226,7 +233,7 @@ database:
 
 ### 6. 运行合同
 
-当前路由合同为 `root-v1`。浏览器公开前缀由平台在鉴权后移除，应用只接收根路径请求：
+当前路由合同为 `root-v1`。浏览器公开前缀由平台在鉴权后移除，应用只接收根路径请求。以下 FastAPI、Vite 和 SQLite 约定属于普通新建及标准模板项目；源码复制迁移只继承平台通用合同，不因这些模板约定强制改造成 FastAPI 或前后端标准目录：
 
 - Vite 固定 `base: './'`，路由、静态资源、Axios 和 WebSocket 使用相对 URL。
 - FastAPI 先注册 `/__apphub_healthz`、`/api/*` 和 WebSocket，再挂载静态资源，SPA fallback 最后注册。
@@ -236,16 +243,18 @@ database:
 
 ### 7. 构建与源码交付
 
-项目构建合同以 AppHub 的 Nixpacks 运行环境为准：
+普通新建及标准模板项目继续沿用现有 Nixpacks、FastAPI 和目录约定，不改变既有创建、开发与 push 行为：
 
 - `nixpacks.toml` 分别在 `install` 与 `python:install` 使用 `...` 保留 Node/Python provider 计划；平台 SDK 导入门禁追加到 `python:install`，Vite 构建显式依赖两个安装阶段，并以平台同款命令启动 FastAPI。
 - 根目录 `requirements.txt` 中普通第三方依赖使用 `==` 精确锁定；平台 SDK 使用真实包 `aukeys-opscli>=0.0.129`，并在构建阶段验证 `import opscli.app`。若索引中尚无兼容正式版本，停止源码交付并联系 IT，不得用本地同名包绕过。
 - 禁止创建本地 `opscli/` 包、同名模块或路径依赖来绕过真实包安装。
-- `Dockerfile` 只用于本地、CI 和可复现构建，不改变 AppHub 的 Nixpacks 运行合同。
+- 对普通新建及标准模板项目，`Dockerfile` 继续用于本地、CI 和可复现构建，不改变其既有 Nixpacks 合同。
 - 启动命令为 `uvicorn backend.app:app --host 0.0.0.0 --port 8000`，数据库初始化和迁移遵循项目合同与 AppHub 运行时能力，不调用已废弃的项目侧部署命令。
 - 平台健康检查固定为 `/__apphub_healthz`，必须快速返回 200，且不依赖业务查询。
 
-源码交付前必须确认：
+源码复制迁移使用薄适配合同：AppHub 生产构建由根目录 `Dockerfile` 定义，迁移门禁只校验当前 AppHub 实际要求的 `app.yaml`、Docker 启动命令、端口 8000、`/__apphub_healthz`、忽略规则及按需的 `compose.apphub.yaml`。迁移项目不强制提供 Nixpacks、FastAPI、`backend/app.py`、`frontend/package.json` 或 `backend.app:app`；只要仓库证据能确定一个可用于生产的运行时即可继续，无法可靠识别时进入人工适配，不自动猜测。
+
+普通新建及标准模板项目源码交付前必须确认：
 
 - `app.yaml` 能通过当前 schema，入口文件存在，Git 根独立且当前分支为 `master`。
 - `requirements.txt` 的普通依赖全部精确锁定，真实 `aukeys-opscli` 通过兼容模块导入检查。
@@ -274,9 +283,11 @@ database:
 - `docs/ops-app/data-spec.md` 与实际 Pydantic Schema、前端类型、迁移和运行时能力一致。
 - 具备浏览器条件时已检查业务模块正文和控制台 Vue warning；生产构建成功不能替代运行时验收。
 
+源码复制迁移的交付检查改读 [迁移规范](references/migration-standard.md) 和 [迁移验证合同](references/migration-validation-contract.md)，不得把本节模板资产清单重新施加到迁移目标。
+
 未获得启动服务许可时，只执行静态检查、测试和构建，不启动容器。
 
-源码交付获得用户确认后，由 Codex 执行 `opscli app push <root> --message <summary>`。返回 `pushed=true` 时按前述统一提示回复用户；该命令成功只表示源码到达应用远端仓库，随后 `opscli app` 职责结束。
+源码交付获得用户确认后，由 Codex 执行 `opscli app push <root> --message <summary> --wait --json`。Git 推送和构建发布分别判断，按前述发布结果样式回复用户。
 应用发布、构建排队、版本状态、线上 URL、健康检查和回滚由 AppHub 或其他发布平台负责，本 Skill 不调用或指导调用 `opscli app` 发布命令。
 没有线上平台证据时，不得把 push、构建或镜像生成报告成已发布或已部署。
 

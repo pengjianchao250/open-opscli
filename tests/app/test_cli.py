@@ -1,11 +1,13 @@
 """opscli app 命令树注册测试。"""
 
 import json
+from pathlib import Path
 
 from typer.main import get_command
 from typer.testing import CliRunner
 
 from opscli.cli import app
+from opscli.app.commands.cli import _emit
 
 
 def _json_output(output: str) -> dict:
@@ -29,15 +31,66 @@ def test_app_exposes_expected_commands() -> None:
         "dev-status",
         "push",
         "migrate",
+        "deployment",
     }
     migrate_command = app_command.get_command(None, "migrate")
     assert set(migrate_command.commands) == {
         "start",
         "status",
+        "resume",
         "scan-startup",
         "verify",
         "convert-legacy",
     }
+    assert set(app_command.get_command(None, "deployment").commands) == {"wait"}
+
+
+def test_push_wait_json_reports_one_final_deployment_result(monkeypatch) -> None:
+    class FakeManager:
+        def push(self, path, *, message, wait, timeout):
+            assert (message, wait, timeout) == ("publish", True, 1200)
+            return {
+                "pushed": True, "commit_sha": "a" * 40,
+                "deployment": {
+                    "status": "healthy", "is_current_release": True,
+                    "entry_url": "https://ops.example/iframeEntry?menuId=apphub:Ab123",
+                },
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("opscli.app.commands.cli.AppManager", FakeManager)
+    result = CliRunner().invoke(app, ["app", "push", ".", "-m", "publish", "--wait", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["data"]["deployment"]["status"] == "healthy"
+    assert payload["data"]["deployment"]["entry_url"].endswith("apphub:Ab123")
+
+
+def test_healthy_deployment_text_shows_preview_address(capsys) -> None:
+    url = "https://ops.example/iframeEntry?menuId=apphub:Ab123"
+    _emit({
+        "success": True, "data": {"deployment": {
+            "status": "healthy", "is_current_release": True,
+            "entry_url": url,
+        }},
+    }, json_output=False)
+    assert capsys.readouterr().out.strip() == f"预览地址：{url}"
+
+
+def test_failed_deployment_text_lists_two_independent_files(capsys) -> None:
+    _emit({
+        "success": True, "data": {"deployment": {
+            "status": "failed", "error_code": "BUILD-FAILED", "error_summary": "构建失败",
+            "deployment_id": "dep-7",
+            "build_log_attachment": {"path": "C:/logs/build.log"},
+            "diagnosis_attachment": {"path": "C:/logs/diagnosis.log"},
+        }},
+    }, json_output=False)
+    output = capsys.readouterr().out
+    assert "完整构建日志：C:/logs/build.log" in output
+    assert "发布诊断：C:/logs/diagnosis.log" in output
 
 
 def test_migrate_start_forwards_paths_and_id(monkeypatch) -> None:
@@ -107,6 +160,65 @@ def test_migrate_verify_returns_stable_error_envelope(monkeypatch) -> None:
     payload = _json_output(result.output)
     assert payload["error"]["code"] == "APP-MIGRATION-GATE"
     assert payload["error"]["detail"]["checks"]["source_unchanged"] is False
+
+
+def test_migrate_resume_forwards_target_and_id(monkeypatch) -> None:
+    captured = {}
+
+    class FakeMigrationService:
+        def resume(self, target, *, migration_id=None, retry_create=False):
+            captured.update(target=target, migration_id=migration_id, retry_create=retry_create)
+            return {"migration_id": migration_id, "delivery_ready": True}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("opscli.app.commands.cli.MigrationService", FakeMigrationService)
+    result = CliRunner().invoke(
+        app,
+        [
+            "app",
+            "migrate",
+            "resume",
+            "--target",
+            "target",
+            "--migration-id",
+            "migration-demo",
+            "--retry-create",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert str(captured["target"]) == "target"
+    assert captured["migration_id"] == "migration-demo"
+    assert captured["retry_create"] is True
+    assert _json_output(result.output)["command"] == "app migrate resume"
+
+
+def test_create_forwards_explicit_retry_flag(monkeypatch) -> None:
+    captured = {}
+
+    class FakeManager:
+        def create_app(self, app_name, *, path=None, persistent_data_isolation="N", retry_create=False):
+            captured.update(name=app_name, path=path, persistent_data_isolation=persistent_data_isolation, retry_create=retry_create)
+            return {"app_id": "Ab123"}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("opscli.app.commands.cli.AppManager", FakeManager)
+    result = CliRunner().invoke(
+        app, ["app", "create", "新应用", "--path", "target", "--persistent-data-isolation", "Y", "--retry-create", "--json"],
+    )
+    assert result.exit_code == 0
+    assert captured == {"name": "新应用", "path": Path("target"), "persistent_data_isolation": "Y", "retry_create": True}
+
+
+def test_create_requires_isolation_choice() -> None:
+    result = CliRunner().invoke(app, ["app", "create", "新应用", "--path", "target", "--json"])
+    assert result.exit_code != 0
+    assert "--persistent-data-isolation" in result.output
 
 
 def test_ensure_git_check_is_read_only(monkeypatch) -> None:

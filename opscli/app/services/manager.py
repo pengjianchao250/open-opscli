@@ -12,7 +12,7 @@ from opscli.app.domain.constants import (
     MCP_REST_API_BASE_URL_ENV_KEY,
     MESSAGE_MAX_LENGTH,
 )
-from opscli.app.domain.exceptions import AppGitError, AppProjectError
+from opscli.app.domain.exceptions import AppError, AppGitError, AppProjectError
 from opscli.app.domain.models import (
     AppCreateRequest,
     SiteBinding,
@@ -22,9 +22,18 @@ from opscli.app.domain.models import (
     validate_repo_url,
 )
 from opscli.app.services.binding import BindingStore
+from opscli.app.services.creation_guard import CreationGuard
 from opscli.app.services.gitcred import GitCredentialStore
 from opscli.app.services.gitops import GitService
+from opscli.app.services.deployment_wait import wait_for_deployment
 from opscli.app.services.manifest import AppManifestStore
+from opscli.app.services.migration_contract import (
+    inspect_migration_frontend_build,
+    inspect_migration_public_paths,
+    inspect_migration_release_assets,
+    inspect_migration_runtime_assets,
+    migration_release_fingerprint,
+)
 from opscli.app.transport.client import AppHubClient
 
 
@@ -34,12 +43,14 @@ class AppManager:
         *,
         client: AppHubClient | None = None,
         binding_store: BindingStore | None = None,
+        creation_guard: CreationGuard | None = None,
         git_service: GitService | None = None,
         manifest_store: AppManifestStore | None = None,
         credential_store: GitCredentialStore | None = None,
     ) -> None:
         self.client = client or AppHubClient()
         self.binding_store = binding_store or BindingStore()
+        self.creation_guard = creation_guard or CreationGuard()
         self.git_service = git_service or GitService()
         self.manifest_store = manifest_store or AppManifestStore()
         self.credential_store = credential_store or GitCredentialStore(
@@ -54,14 +65,15 @@ class AppManager:
         app_name: str,
         *,
         path: str | Path | None = None,
-        origin_type: str | None = None,
-        migration_id: str | None = None,
+        include_default_database: bool = True,
+        persistent_data_isolation: Literal["Y", "N"] = "N",
+        retry_create: bool = False,
     ) -> dict:
         """创建并绑定应用，不消费或保存创建响应中的 Git 凭据。"""
         request = AppCreateRequest.from_app_name(
             app_name,
-            origin_type=origin_type,
-            migration_id=migration_id,
+            include_default_database=include_default_database,
+            persistent_data_isolation=persistent_data_isolation,
         )
         root = self.binding_store.prepare_root(path if path is not None else request.name)
         if self.binding_store.is_bound(root):
@@ -71,13 +83,17 @@ class AppManager:
                     "APP-ALREADY-BOUND",
                     f"目录已绑定应用：{binding.app_name} ({binding.app_id})",
                 )
-            self._verify_detail(binding, self.client.get_app(binding.app_id))
+            detail = self.client.get_app(binding.app_id)
+            self._verify_detail(binding, detail)
+            if (detail.get("persistent_data_isolation") or "N") != request.persistent_data_isolation:
+                raise AppProjectError("APP-CREATE-CONFLICT", "目录已绑定应用的数据隔离策略与本次选择不一致。")
             binding = binding.migrated(apphub_url=self.client.api_base_url)
             self.binding_store.save(root, binding)
+            self.creation_guard.release(self.client.creation_scope(), binding.slug, root)
             self.manifest_store.sync_identity(root, binding)
             return self._binding_result(root, binding, "目录已绑定该应用，无需重复创建。")
 
-        binding = self._create_binding(root, request)
+        binding = self._create_binding(root, request, retry_create=retry_create)
         return {
             **self._binding_result(root, binding, "应用和独立仓库已创建并保存本地基础信息。"),
             "credential_saved": False,
@@ -133,7 +149,10 @@ class AppManager:
             "git_environment": git_environment,
         }
 
-    def push(self, path: str | Path = ".", *, message: str) -> dict:
+    def push(
+        self, path: str | Path = ".", *, message: str,
+        wait: bool = False, timeout: float = 1200.0,
+    ) -> dict:
         summary = self._validate_message(message, command="push")
         git_environment = self._ensure_git_environment()
         root = self.binding_store.prepare_root(path)
@@ -143,7 +162,7 @@ class AppManager:
         binding, credential_result, git_init_result, runtime_env_result = (
             self._prepare_repository(
                 root,
-                manifest_policy="migration" if migration_project else "validate",
+                manifest_policy="validate",
             )
         )
         git_result = self.git_service.push_all(
@@ -157,7 +176,7 @@ class AppManager:
             if git_result.get("pushed")
             else f"远端 {binding.default_branch} 已是最新源码，无需重复推送。"
         )
-        return {
+        result = {
             **self._binding_result(root, binding, ""),
             **credential_result,
             **git_init_result,
@@ -166,6 +185,34 @@ class AppManager:
             "git_environment": git_environment,
             "message": message_text,
         }
+        if wait and git_result.get("pushed"):
+            sha = str(git_result.get("commit_sha") or "")
+            remote_sha = str(git_result.get("remote_commit_sha") or "")
+            result["deployment"] = (
+                {"status": "superseded", "app_id": binding.app_id, "commit_sha": sha}
+                if sha != remote_sha else self.wait_deployment(root, commit_sha=sha, timeout=timeout)
+            )
+        return result
+
+    def wait_deployment(
+        self, path: str | Path = ".", *, commit_sha: str, timeout: float = 1200.0,
+    ) -> dict:
+        root = self.binding_store.prepare_root(path)
+        binding = self._ensure_binding(root)
+        state = wait_for_deployment(
+            self.client, binding.app_id, commit_sha, timeout=timeout,
+        )
+        state["path"] = str(root)
+        if state.get("status") == "unknown_timeout":
+            state["timeout_seconds"] = timeout
+            state["management_hint"] = "登录运营系统 → 应用 → 我的应用管理查看发布状态。"
+            state["retry"] = {
+                "command": "opscli app deployment wait",
+                "path": str(root),
+                "commit_sha": commit_sha,
+                "timeout_seconds": 1200,
+            }
+        return state
 
     def _ensure_git_environment(self) -> dict:
         ensure = getattr(self.git_service, "ensure_environment", None)
@@ -179,12 +226,13 @@ class AppManager:
         *,
         app_slug: str | None = None,
         app_id: str | None = None,
-        manifest_policy: Literal["sync", "validate", "migration"] = "sync",
+        manifest_policy: Literal["sync", "validate"] = "sync",
     ) -> tuple[SiteBinding, dict[str, Any], dict[str, Any], dict[str, Any]]:
         root.mkdir(parents=True, exist_ok=True)
         binding = self._ensure_binding(root, app_slug=app_slug, app_id=app_id)
         if manifest_policy == "validate":
-            self.manifest_store.validate_identity(root, binding, required=True)
+            manifest = self.manifest_store.validate_identity(root, binding, required=True)
+            self.manifest_store.validate_production_assets(root, manifest)
         app_detail = self.client.get_app(binding.app_id)
         self._verify_detail(binding, app_detail)
         git_config = self.client.get_git_config(binding.app_id)
@@ -202,7 +250,7 @@ class AppManager:
             git_config,
         )
         self.binding_store.save(root, binding)
-        if manifest_policy in {"sync", "migration"}:
+        if manifest_policy == "sync":
             self.manifest_store.sync_identity(root, binding)
         git_result = self.git_service.initialize(
             root,
@@ -230,7 +278,11 @@ class AppManager:
             raise AppProjectError("APP-MIGRATION-PATH", "迁移项目缺少有效的源目录标识。")
         source_root = Path(source_value).expanduser().resolve()
         target_root = root.resolve()
-        if source_root == target_root or source_root in target_root.parents or target_root in source_root.parents:
+        if (
+            source_root == target_root
+            or source_root in target_root.parents
+            or target_root in source_root.parents
+        ):
             raise AppProjectError(
                 "APP-MIGRATION-PATH",
                 "迁移项目源目录和目标目录无效或互相包含。",
@@ -238,16 +290,137 @@ class AppManager:
         for relative in (
             Path("copy-manifest.json"),
             Path("startup-manifest.json"),
+            Path("adaptation-manifest.json"),
+            Path("migration.json"),
         ):
-            if not (root / ".opscli" / "migration" / str(migration.get("migration_id")) / relative).is_file():
+            state_file = (
+                root
+                / ".opscli"
+                / "migration"
+                / str(migration.get("migration_id"))
+                / relative
+            )
+            if not state_file.is_file():
                 raise AppProjectError(
                     "APP-MIGRATION-GATE",
                     f"迁移项目缺少必要状态文件：{relative.name}",
                     fix_hint="执行 opscli app migrate verify 或重新扫描迁移项目。",
                 )
+        migration_dir = root / ".opscli" / "migration" / str(migration.get("migration_id"))
+        state = _read_json_object(migration_dir / "migration.json", "APP-MIGRATION-STATE")
+        adaptation = _read_json_object(
+            migration_dir / "adaptation-manifest.json", "APP-MIGRATION-STATE"
+        )
+        if not state.get("delivery_ready") or adaptation.get("status") != "ready":
+            raise AppProjectError(
+                "APP-MIGRATION-GATE",
+                "迁移适配尚未达到交付条件。",
+                fix_hint="执行 opscli app migrate resume 和 verify，完成启动与适配检查后再推送。",
+                detail={
+                    "phase": state.get("phase"),
+                    "adaptation_status": adaptation.get("status"),
+                    "delivery_ready": bool(state.get("delivery_ready")),
+                },
+            )
+        frontend_build = inspect_migration_frontend_build(root)
+        if not frontend_build["ready"]:
+            raise AppProjectError(
+                "APP-MIGRATION-BUILD-CONTRACT",
+                "迁移项目的前端生产构建配置与 packageManager 声明不一致。",
+                fix_hint=(
+                    "让 Corepack 在 frontend/package.json 所在目录解析 pnpm 版本后再构建；"
+                    "不要使用 pmOnFail=ignore 绕过版本校验。"
+                ),
+                detail=frontend_build,
+            )
+        public_paths = inspect_migration_public_paths(root)
+        if not public_paths["ready"]:
+            raise AppProjectError(
+                "APP-MIGRATION-PUBLIC-PATH",
+                "迁移项目的浏览器资源或 API 使用根绝对 URL，无法适配 AppHub 动态访问前缀。",
+                fix_hint=(
+                    "将 href、src、CSS url() 和浏览器请求改为相对 URL，"
+                    "重新执行 opscli app migrate scan-startup、resume 和 verify。"
+                ),
+                detail=public_paths,
+            )
+        runtime_assets = inspect_migration_runtime_assets(root)
+        if not runtime_assets["ready"]:
+            raise AppProjectError(
+                "APP-MIGRATION-RUNTIME-ASSET",
+                "迁移项目引用了公开数据快照，但快照不会进入最终运行镜像。",
+                fix_hint=(
+                    "让 Dockerfile 最终运行阶段复制 public，并确保 .gitignore 和 "
+                    ".dockerignore 不会排除 public 下的数据快照后再推送。"
+                ),
+                detail=runtime_assets,
+            )
+        release_assets = inspect_migration_release_assets(
+            root,
+            expected_app_id=state.get("app_id") if isinstance(state.get("app_id"), str) else None,
+        )
+        if not release_assets["ready"]:
+            raise AppProjectError(
+                "APP-MIGRATION-RELEASE-GATE",
+                "迁移项目尚未满足 AppHub 线上构建门禁。",
+                fix_hint=(
+                    "补齐 app.yaml、入口、依赖与构建资产，统一端口和健康检查后，"
+                    "重新执行迁移验证合同。"
+                ),
+                detail=release_assets,
+            )
+        validation_path = migration_dir / "validation-manifest.json"
+        validation = _read_json_object(validation_path, "APP-MIGRATION-VALIDATION")
+        contracts = validation.get("contracts")
+        required_contracts = (
+            "migration_integrity",
+            "dual_runtime",
+            "release_gate",
+        )
+        contracts_ready = isinstance(contracts, dict) and all(
+            isinstance(contracts.get(name), dict)
+            and contracts[name].get("passed") is True
+            for name in required_contracts
+        )
+        if validation.get("release_ready") is not True or not contracts_ready:
+            raise AppProjectError(
+                "APP-MIGRATION-VALIDATION",
+                "迁移项目尚未通过三项标准验证合同。",
+                fix_hint=(
+                    "执行 validate_migration_contract.py，持续修复迁移副本，"
+                    "直到 migration_integrity、dual_runtime、release_gate 全部通过。"
+                ),
+                detail={"validation_manifest": str(validation_path)},
+            )
+        expected_fingerprint = validation.get("release_fingerprint")
+        current_fingerprint = migration_release_fingerprint(root)
+        if (
+            not isinstance(expected_fingerprint, dict)
+            or expected_fingerprint.get("sha256") != current_fingerprint["sha256"]
+        ):
+            raise AppProjectError(
+                "APP-MIGRATION-VALIDATION-STALE",
+                "迁移项目在验证通过后又发生了源码变化。",
+                fix_hint="重新执行迁移验证合同，生成与当前源码一致的验证清单后再推送。",
+                detail={
+                    "validation_manifest": str(validation_path),
+                    "expected": expected_fingerprint,
+                    "current": current_fingerprint,
+                },
+            )
         tracked = self.git_service.runner.run(
             root,
-            ["ls-files", "--", ".env", ".env.*", "*.db", "*.sqlite", "*.sqlite3", "data"],
+            [
+                "ls-files",
+                "--",
+                ".env",
+                ".env.*",
+                "*.db",
+                "*.sqlite",
+                "*.sqlite3",
+                "data",
+                ":(exclude).env.example",
+            ],
             check=False,
         )
         if tracked.stdout:
@@ -358,20 +531,67 @@ class AppManager:
         self,
         root: Path,
         request: AppCreateRequest,
+        *,
+        retry_create: bool = False,
     ) -> SiteBinding:
         """保存应用基础绑定，忽略创建响应中的内联 Git 凭据。"""
         request_payload = request.to_dict()
-        state = self.binding_store.prepare_creation(
-            root, request_payload, scope=self.client.creation_scope(),
+        scope = self.client.creation_scope()
+        local_record = root / ".opscli" / "creation.json"
+        had_local_record = local_record.exists()
+        if had_local_record:
+            state = self.binding_store.prepare_creation(root, request_payload, scope=scope)
+            if not retry_create:
+                raise AppProjectError(
+                    "APP-CREATE-RETRY-REQUIRES-USER",
+                    "此目录的应用创建结果尚未核对，已阻止再次发送创建请求。",
+                    fix_hint="先核对 AppHub；仅在用户明确要求重试后使用 --retry-create。",
+                )
+        elif retry_create:
+            raise AppProjectError(
+                "APP-CREATE-NO-PENDING-RETRY", "原目录没有待核对的创建请求，不能使用 --retry-create。",
+            )
+
+        claimed_new = self.creation_guard.claim(
+            scope, request.name, root, retry_create=retry_create,
         )
-        payload = self.client.create_app(request_payload)
-        binding = SiteBinding.from_create_response(request.title, payload).migrated(
-            apphub_url=self.client.api_base_url,
-        )
-        if binding.slug != request.name:
-            raise AppProjectError("APPHUB-PROTOCOL", "AppHub 创建响应的 slug 与请求不一致。")
-        self.binding_store.save(root, binding)
-        self.binding_store.complete_creation(root, state, binding.app_id)
+        try:
+            if not had_local_record:
+                state = self.binding_store.prepare_creation(root, request_payload, scope=scope)
+        except Exception:
+            if claimed_new:
+                self.creation_guard.release(scope, request.name, root)
+            raise
+
+        try:
+            payload = self.client.create_app(request_payload)
+            if payload.get("persistent_data_isolation") != request.persistent_data_isolation:
+                raise AppProjectError(
+                    "APPHUB-PROTOCOL",
+                    "AppHub 创建响应的数据隔离策略与本次选择不一致，需核对平台登记结果。",
+                )
+            binding = SiteBinding.from_create_response(request.title, payload).migrated(
+                apphub_url=self.client.api_base_url,
+            )
+            if binding.slug != request.name:
+                raise AppProjectError("APPHUB-PROTOCOL", "AppHub 创建响应的 slug 与请求不一致。")
+            self.binding_store.save(root, binding)
+            self.binding_store.complete_creation(root, state, binding.app_id)
+        except Exception as exc:
+            hint = (
+                "创建结果可能已登记。请先核对 AppHub 和 request_id；"
+                "仅在用户明确要求再次创建后，于原目录使用 --retry-create。"
+            )
+            if isinstance(exc, AppError):
+                exc.fix_hint = hint
+                exc.detail["target_root"] = str(root)
+                raise
+            raise AppProjectError(
+                "APP-CREATE-RESULT-UNKNOWN", "创建请求结果不明，已阻止自动重试。",
+                fix_hint=hint,
+                detail={"target_root": str(root), "error_type": type(exc).__name__},
+            ) from exc
+        self.creation_guard.release(scope, request.name, root)
         self.manifest_store.sync_identity(root, binding)
         return binding
 

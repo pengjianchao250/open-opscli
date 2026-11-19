@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import pytest
 
 from opscli.app.domain.constants import (
     MCP_REST_API_BASE_URL_ENV_KEY,
 )
-from opscli.app.domain.exceptions import AppGitError, AppProjectError
-from opscli.app.domain.models import SiteBinding
+from opscli.app.domain.exceptions import AppGitError, AppHubHttpError, AppProjectError
+from opscli.app.domain.models import AppCreateRequest, SiteBinding
 from opscli.app.services.binding import BindingStore
+from opscli.app.services.creation_guard import CreationGuard
 from opscli.app.services.manager import AppManager
+from opscli.app.services.migration_contract import migration_release_fingerprint
 
 
 def _repo_url(slug: str) -> str:
@@ -30,12 +34,12 @@ class FakeClient:
         self.detail_calls: list[str] = []
         self.git_calls: list[str] = []
         self.scope = "qa-owner-1"
+        self.guard_dir = TemporaryDirectory(prefix="opscli-create-test-")
         self.control_plane_url = "https://apphub.qa.aukeyit.com"
         self.api_base_url = "https://apphub.example/api/v1"
         self.env_calls: list[str] = []
         self.env_update_calls: list[tuple[str, dict[str, str]]] = []
         self.env_by_app: dict[str, dict[str, str]] = {}
-        self.created_by_slug: dict[str, dict] = {}
         self.apps = {
             "Ab123": {
                 "app_id": "Ab123",
@@ -56,13 +60,12 @@ class FakeClient:
     def create_app(self, request_payload: dict) -> dict:
         self.create_payloads.append(request_payload)
         slug = request_payload["name"]
-        if slug in self.created_by_slug:
-            return self.created_by_slug[slug]
         detail = {
             "app_id": f"Ab{len(self.apps) + 1:03}",
             "slug": slug,
             "title": request_payload["title"],
             "status": "registered",
+            "persistent_data_isolation": request_payload["persistent_data_isolation"],
             "repo_url": _repo_url(f"repo-{len(self.apps) + 1}"),
             "current_version": None,
             "url": None,
@@ -79,7 +82,6 @@ class FakeClient:
                 "token_hint": "12345678",
             },
         }
-        self.created_by_slug[slug] = response
         return response
 
     def list_accessible_apps(self) -> dict:
@@ -159,14 +161,30 @@ class FakeCredentialStore:
 
 
 class FakeGit:
-    def __init__(self, *, pushed: bool = True, credential_valid: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        pushed: bool = True,
+        credential_valid: bool = True,
+        tracked_files: tuple[str, ...] = (),
+    ) -> None:
         self.init_calls: list[tuple[Path, dict]] = []
         self.push_calls: list[tuple[Path, dict]] = []
         self.probe_calls: list[tuple[Path, dict]] = []
         self.auth_probe_calls: list[tuple[Path, dict]] = []
+        self.run_calls: list[tuple[Path, list[str], bool]] = []
         self.initialized_roots: set[Path] = set()
         self.pushed = pushed
         self.credential_valid = credential_valid
+        self.tracked_files = tracked_files
+        self.runner = self
+
+    def run(self, root, args, check=False):
+        self.run_calls.append((root, args, check))
+        tracked_files = self.tracked_files
+        if ":(exclude).env.example" in args:
+            tracked_files = tuple(path for path in tracked_files if path != ".env.example")
+        return SimpleNamespace(stdout="\n".join(tracked_files), stderr="", returncode=0)
 
     def origin_matches(self, root, **kwargs):
         return root in self.initialized_roots
@@ -206,16 +224,85 @@ def _manager(
 ) -> AppManager:
     return AppManager(
         client=client,
+        creation_guard=CreationGuard(Path(client.guard_dir.name)),
         git_service=git,
         credential_store=credentials or FakeCredentialStore(exists=True),
     )
 
 
-def _write_manifest(root: Path, *, app_id: str = "Tm123", title: str = "示例应用") -> None:
+def _write_manifest(
+    root: Path,
+    *,
+    app_id: str = "Tm123",
+    title: str = "示例应用",
+    sqlite: bool = False,
+    include_runtime: bool = True,
+) -> None:
+    database = "database:\n  kind: sqlite\n  path: /data/app.db\n" if sqlite else ""
+    runtime = "runtime: fastapi\n" if include_runtime else ""
     (root / "app.yaml").write_text(
-        f"apiVersion: apps.aukeys/v1\napp_id: {app_id}\ntitle: {title}\nruntime: fastapi\n",
+        f"apiVersion: apps.aukeys/v1\napp_id: {app_id}\ntitle: {title}\n{database}"
+        f"{runtime}",
         encoding="utf-8",
     )
+
+
+def _write_migration_gate(root: Path, *, delivery_ready: bool = True) -> None:
+    migration_id = "migration-manager"
+    migration_dir = root / ".opscli" / "migration" / migration_id
+    migration_dir.mkdir(parents=True, exist_ok=True)
+    (root / ".opscli" / "project.json").write_text(
+        json.dumps(
+            {
+                "origin_type": "migration_copy",
+                "migration_id": migration_id,
+                "source_root": str(root.parent / "source-project"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    for name, payload in {
+        "copy-manifest.json": {},
+        "startup-manifest.json": {"status": "ready"},
+        "adaptation-manifest.json": {"status": "ready"},
+        "migration.json": {
+            "app_id": "Ab123",
+            "phase": "push_ready",
+            "delivery_ready": delivery_ready,
+        },
+    }.items():
+        (migration_dir / name).write_text(json.dumps(payload), encoding="utf-8")
+    (root / "server.js").write_text(
+        'const port = Number(process.env.PORT || "8000");\n'
+        'const healthPath = "/__apphub_healthz";\n',
+        encoding="utf-8",
+    )
+    (root / "Dockerfile").write_text(
+        "FROM node:22-alpine\n"
+        "WORKDIR /app\n"
+        "COPY . .\n"
+        "EXPOSE 8000\n"
+        'CMD ["node", "server.js"]\n',
+        encoding="utf-8",
+    )
+    (root / ".gitignore").write_text(".opscli/\n/data/\n.env\n", encoding="utf-8")
+    (root / ".dockerignore").write_text(".git\n.opscli\n/data/\n.env\n", encoding="utf-8")
+
+
+def _write_migration_validation(root: Path, *, release_ready: bool = True) -> None:
+    migration_id = "migration-manager"
+    contracts = {
+        name: {"passed": release_ready}
+        for name in ("migration_integrity", "dual_runtime", "release_gate")
+    }
+    payload = {
+        "schema_version": 1,
+        "release_ready": release_ready,
+        "contracts": contracts,
+        "release_fingerprint": migration_release_fingerprint(root),
+    }
+    target = root / ".opscli" / "migration" / migration_id / "validation-manifest.json"
+    target.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def test_create_only_creates_and_binds_application(tmp_path: Path) -> None:
@@ -231,6 +318,8 @@ def test_create_only_creates_and_binds_application(tmp_path: Path) -> None:
 
     payload = client.create_payloads[0]
     assert payload["database"] == {"kind": "sqlite", "path": "/data/app.db"}
+    assert "origin_type" not in payload
+    assert "migration_id" not in payload
     assert "runtime" not in payload
     assert git.init_calls == []
     assert git.push_calls == []
@@ -248,6 +337,32 @@ def test_create_only_creates_and_binds_application(tmp_path: Path) -> None:
     assert "\nname:" not in manifest
     assert 'title: "新看板"' in manifest
     assert "runtime: fastapi" in manifest
+
+
+def test_create_does_not_bind_when_server_isolation_differs(tmp_path: Path) -> None:
+    client = FakeClient()
+    original = client.create_app
+
+    def mismatched(payload: dict) -> dict:
+        return {**original(payload), "persistent_data_isolation": "N"}
+
+    client.create_app = mismatched
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, FakeGit()).create_app("私有站点", path=tmp_path, persistent_data_isolation="Y")
+    assert caught.value.code == "APPHUB-PROTOCOL"
+    assert not (tmp_path / ".opscli" / "app.json").exists()
+
+
+def test_migration_create_omits_database_without_changing_normal_default(tmp_path: Path) -> None:
+    client = FakeClient()
+    manager = _manager(client, FakeGit())
+
+    manager.create_app("迁移应用", path=tmp_path, include_default_database=False)
+
+    payload = client.create_payloads[0]
+    assert "database" not in payload
+    assert "origin_type" not in payload
+    assert "migration_id" not in payload
 
 
 def test_create_without_manifest_does_not_generate_one(tmp_path: Path) -> None:
@@ -739,6 +854,441 @@ def test_push_requires_manifest_before_remote_or_git(tmp_path: Path) -> None:
     assert git.init_calls == git.push_calls == []
 
 
+def test_push_rejects_sqlite_without_apphub_compose_before_remote_or_git(
+    tmp_path: Path,
+) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_manifest(
+        tmp_path,
+        app_id="Ab123",
+        title="销售看板",
+        sqlite=True,
+        include_runtime=False,
+    )
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="修改")
+
+    assert caught.value.code == "APP-COMPOSE-REQUIRED"
+    assert caught.value.detail == {
+        "required_file": "compose.apphub.yaml",
+        "database_kind": "sqlite",
+    }
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_push_accepts_sqlite_with_apphub_compose(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_manifest(
+        tmp_path,
+        app_id="Ab123",
+        title="销售看板",
+        sqlite=True,
+        include_runtime=False,
+    )
+    (tmp_path / "compose.apphub.yaml").write_text("services: {}\n", encoding="utf-8")
+    git = FakeGit()
+
+    result = _manager(client, git).push(tmp_path, message="修改")
+
+    assert result["pushed"] is True
+    assert client.detail_calls == ["Ab123"]
+    assert len(git.push_calls) == 1
+
+
+def test_push_without_database_does_not_require_apphub_compose(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    git = FakeGit()
+
+    result = _manager(client, git).push(tmp_path, message="修改")
+
+    assert result["pushed"] is True
+    assert client.detail_calls == ["Ab123"]
+    assert len(git.push_calls) == 1
+
+
+def test_migration_push_rejects_incomplete_adaptation_before_remote(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path, delivery_ready=False)
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-GATE"
+    assert client.detail_calls == client.git_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_still_requires_unified_app_manifest(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-RELEASE-GATE"
+    assert client.detail_calls == client.git_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_rejects_sqlite_without_apphub_compose(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path,
+        app_id="Ab123",
+        title="销售看板",
+        sqlite=True,
+        include_runtime=False,
+    )
+    _write_migration_validation(tmp_path)
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-RELEASE-GATE"
+    assert "compose.apphub.yaml" in caught.value.detail["detail"]["missing"]
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_allows_tracked_env_example(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    _write_migration_validation(tmp_path)
+    git = FakeGit(tracked_files=(".env.example",))
+
+    result = _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert result["pushed"] is True
+    assert ":(exclude).env.example" in git.run_calls[0][1]
+    assert len(git.push_calls) == 1
+
+
+def test_migration_push_still_rejects_tracked_environment_file(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    _write_migration_validation(tmp_path)
+    git = FakeGit(tracked_files=(".env.example", ".env.local"))
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-SENSITIVE"
+    assert caught.value.detail == {"tracked": [".env.local"]}
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_rejects_corepack_parent_directory_mismatch(
+    tmp_path: Path,
+) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "package.json").write_text(
+        json.dumps({"packageManager": "pnpm@10.15.0"}), encoding="utf-8"
+    )
+    (tmp_path / "Dockerfile").write_text(
+        "FROM node:22-alpine AS frontend-build\n"
+        "WORKDIR /app\n"
+        "RUN corepack enable\n"
+        "COPY frontend/package.json frontend/pnpm-lock.yaml ./frontend/\n"
+        "RUN pnpm --dir frontend install && pnpm --dir frontend build\n",
+        encoding="utf-8",
+    )
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-BUILD-CONTRACT"
+    assert caught.value.detail["reason"] == "corepack_context_mismatch"
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_rejects_root_relative_browser_urls(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text(
+        '<link rel="stylesheet" href="/styles.css">', encoding="utf-8"
+    )
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-PUBLIC-PATH"
+    assert caught.value.detail["reason"] == "root_relative_public_url"
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_rejects_unpacked_runtime_snapshot(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    snapshot = tmp_path / "public" / "dashboard" / "data"
+    snapshot.mkdir(parents=True)
+    (snapshot / "report.json").write_text('{"status":"ready"}', encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "server.py").write_text(
+        'STATIC_DATA_ROOT = PROJECT_ROOT / "public" / "dashboard" / "data"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".gitignore").write_text("/data/\n", encoding="utf-8")
+    (tmp_path / ".dockerignore").write_text("/data/\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.12-slim AS runtime\nCOPY scripts ./scripts\n",
+        encoding="utf-8",
+    )
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-RUNTIME-ASSET"
+    assert caught.value.detail["reason"] == "runtime_snapshot_not_packaged"
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_requires_validation_manifest(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-VALIDATION"
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_rejects_failed_validation_contract(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    _write_migration_validation(tmp_path, release_ready=False)
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-VALIDATION"
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_migration_push_rejects_stale_validation_fingerprint(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    _write_migration_validation(tmp_path)
+    (tmp_path / "server.js").write_text(
+        'const port = Number(process.env.PORT || "8000");\n'
+        'const healthPath = "/__apphub_healthz";\n'
+        "const value = 2;\n",
+        encoding="utf-8",
+    )
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-VALIDATION-STALE"
+    assert client.detail_calls == client.git_calls == client.env_calls == []
+    assert git.init_calls == git.push_calls == []
+
+
+def test_normal_push_does_not_apply_migration_frontend_build_contract(
+    tmp_path: Path,
+) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_manifest(tmp_path, app_id="Ab123", title="销售看板")
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "package.json").write_text(
+        json.dumps({"packageManager": "pnpm@10.15.0"}), encoding="utf-8"
+    )
+    (tmp_path / "Dockerfile").write_text(
+        "FROM node:22-alpine AS frontend-build\n"
+        "WORKDIR /app\n"
+        "RUN corepack enable\n"
+        "COPY frontend/package.json frontend/pnpm-lock.yaml ./frontend/\n"
+        "RUN pnpm --dir frontend install && pnpm --dir frontend build\n",
+        encoding="utf-8",
+    )
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text(
+        '<link rel="stylesheet" href="/styles.css">', encoding="utf-8"
+    )
+    snapshot = tmp_path / "public" / "dashboard" / "data"
+    snapshot.mkdir(parents=True)
+    (snapshot / "report.json").write_text('{"status":"ready"}', encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "server.py").write_text(
+        'STATIC_DATA_ROOT = PROJECT_ROOT / "public" / "dashboard" / "data"\n',
+        encoding="utf-8",
+    )
+    git = FakeGit()
+
+    result = _manager(client, git).push(tmp_path, message="普通项目交付")
+
+    assert result["pushed"] is True
+    assert client.detail_calls == ["Ab123"]
+    assert len(git.push_calls) == 1
+
+
+def test_migration_push_uses_normal_identity_gate_after_local_gate(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    _write_manifest(
+        tmp_path, app_id="Ab123", title="销售看板", include_runtime=False
+    )
+    _write_migration_validation(tmp_path)
+    git = FakeGit()
+
+    result = _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert result["pushed"] is True
+    assert client.detail_calls == ["Ab123"]
+    assert len(git.push_calls) == 1
+
+
 @pytest.mark.parametrize(
     ("content", "code"),
     (
@@ -772,8 +1322,8 @@ def test_push_rejects_invalid_manifest_before_remote_or_git(
     assert git.init_calls == git.push_calls == []
 
 
-def test_create_timeout_reuses_local_intent_and_server_slug_idempotency(tmp_path: Path) -> None:
-    """本地 UUID 仅保护创建意图，服务端按 owner 和 slug 幂等重入。"""
+def test_create_timeout_blocks_automatic_retry_but_allows_explicit_retry(tmp_path: Path) -> None:
+    """响应丢失后默认不再发送 POST，人工明确重试可复用原目录。"""
     client = FakeClient()
     original = client.create_app
     observed_keys = []
@@ -787,11 +1337,19 @@ def test_create_timeout_reuses_local_intent_and_server_slug_idempotency(tmp_path
         raise TimeoutError("响应丢失")
 
     client.create_app = timeout_after_create
-    with pytest.raises(TimeoutError):
+    with pytest.raises(AppProjectError) as failed:
         _manager(client, FakeGit()).create_app("新应用", path=tmp_path)
+    assert failed.value.code == "APP-CREATE-RESULT-UNKNOWN"
     client.create_app = original
-    result = _manager(client, FakeGit()).create_app("新应用", path=tmp_path)
-    assert len(client.apps) == 2
+    with pytest.raises(AppProjectError) as blocked:
+        _manager(client, FakeGit()).create_app("新应用", path=tmp_path)
+    assert blocked.value.code == "APP-CREATE-RETRY-REQUIRES-USER"
+    assert len(client.create_payloads) == 1
+    result = _manager(client, FakeGit()).create_app(
+        "新应用", path=tmp_path, retry_create=True,
+    )
+    assert len(client.apps) == 3
+    assert result["app_id"] == "Ab003"
     state = json.loads((tmp_path / ".opscli" / "creation.json").read_text(encoding="utf-8"))
     assert observed_keys == [state["key"]]
     assert state["completed"] is True
@@ -806,7 +1364,7 @@ def test_pending_create_rejects_changed_request_or_scope(tmp_path: Path, changed
     def fail(payload):
         raise TimeoutError("发送失败")
     client.create_app = fail
-    with pytest.raises(TimeoutError):
+    with pytest.raises(AppProjectError):
         _manager(client, FakeGit()).create_app("新应用", path=tmp_path)
     if changed == "scope":
         client.scope = "production-owner-2"
@@ -815,18 +1373,115 @@ def test_pending_create_rejects_changed_request_or_scope(tmp_path: Path, changed
     assert caught.value.code == "APP-CREATE-CONFLICT"
 
 
-def test_new_directories_same_slug_reenter_same_server_application(tmp_path: Path) -> None:
-    """不同目录有独立本地意图，但同 owner/slug 由服务端返回同一应用。"""
+def test_pending_create_rejects_changed_isolation_choice(tmp_path: Path) -> None:
+    client = FakeClient()
+    client.create_app = lambda payload: (_ for _ in ()).throw(TimeoutError("发送失败"))
+    with pytest.raises(AppProjectError):
+        _manager(client, FakeGit()).create_app("新应用", path=tmp_path, persistent_data_isolation="Y")
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, FakeGit()).create_app("新应用", path=tmp_path, persistent_data_isolation="N")
+    assert caught.value.code == "APP-CREATE-CONFLICT"
+
+
+def test_successful_new_directories_same_slug_create_distinct_apps(tmp_path: Path) -> None:
+    """创建成功后仍允许用户在新目录明确新建同名应用。"""
     client = FakeClient()
     manager = _manager(client, FakeGit())
     a = manager.create_app("同名应用", path=tmp_path / "a")
     b = manager.create_app("同名应用", path=tmp_path / "b")
     assert a["slug"] == b["slug"]
-    assert a["app_id"] == b["app_id"]
-    assert a["repo_url"] == b["repo_url"]
+    assert a["app_id"] != b["app_id"]
+    assert a["repo_url"] != b["repo_url"]
     state_a = json.loads((tmp_path / "a" / ".opscli" / "creation.json").read_text())
     state_b = json.loads((tmp_path / "b" / ".opscli" / "creation.json").read_text())
     assert state_a["key"] != state_b["key"]
+
+
+def test_create_502_blocks_other_directory_and_replaces_retry_hint(tmp_path: Path) -> None:
+    client = FakeClient()
+    original = client.create_app
+
+    def fail_after_registration(payload):
+        original(payload)
+        raise AppHubHttpError(
+            "HTTP-502", "AppHub 请求失败（HTTP 502）。",
+            fix_hint="AppHub 上游暂不可用，请稍后幂等重试。",
+            request_id="req-502",
+        )
+
+    client.create_app = fail_after_registration
+    first = tmp_path / "first"
+    with pytest.raises(AppHubHttpError) as failed:
+        _manager(client, FakeGit()).create_app("同名应用", path=first)
+    assert failed.value.code == "HTTP-502"
+    assert failed.value.request_id == "req-502"
+    assert failed.value.detail["target_root"] == str(first)
+    assert "幂等重试" not in failed.value.fix_hint
+    assert "--retry-create" in failed.value.fix_hint
+
+    client.create_app = original
+    with pytest.raises(AppProjectError) as blocked:
+        _manager(client, FakeGit()).create_app("同名应用", path=tmp_path / "second")
+    assert blocked.value.code == "APP-CREATE-PENDING-ELSEWHERE"
+    with pytest.raises(AppProjectError) as bypass:
+        _manager(client, FakeGit()).create_app(
+            "同名应用", path=tmp_path / "second", retry_create=True,
+        )
+    assert bypass.value.code == "APP-CREATE-NO-PENDING-RETRY"
+    assert len(client.create_payloads) == 1
+
+    retried = _manager(client, FakeGit()).create_app(
+        "同名应用", path=first, retry_create=True,
+    )
+    assert retried["app_id"] == "Ab003"
+    assert len(client.create_payloads) == 2
+    new = _manager(client, FakeGit()).create_app("同名应用", path=tmp_path / "second")
+    assert new["app_id"] == "Ab004"
+
+
+def test_explicit_retry_failure_keeps_guard(tmp_path: Path) -> None:
+    client = FakeClient()
+    attempts = []
+
+    def fail(payload):
+        attempts.append(payload)
+        raise AppHubHttpError("HTTP-502", "资源准备失败")
+
+    client.create_app = fail
+    manager = _manager(client, FakeGit())
+    with pytest.raises(AppHubHttpError):
+        manager.create_app("新应用", path=tmp_path)
+    with pytest.raises(AppHubHttpError):
+        manager.create_app("新应用", path=tmp_path, retry_create=True)
+    with pytest.raises(AppProjectError) as blocked:
+        manager.create_app("新应用", path=tmp_path)
+    assert blocked.value.code == "APP-CREATE-RETRY-REQUIRES-USER"
+    assert len(attempts) == 2
+
+
+def test_retry_flag_requires_pending_creation(tmp_path: Path) -> None:
+    client = FakeClient()
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, FakeGit()).create_app("新应用", path=tmp_path, retry_create=True)
+    assert caught.value.code == "APP-CREATE-NO-PENDING-RETRY"
+    assert client.create_payloads == []
+
+
+def test_legacy_unfinished_creation_requires_explicit_retry(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().prepare_creation(
+        tmp_path, AppCreateRequest.from_app_name("新应用").to_dict(), scope=client.scope,
+    )
+    with pytest.raises(AppProjectError) as blocked:
+        _manager(client, FakeGit()).create_app("新应用", path=tmp_path)
+    assert blocked.value.code == "APP-CREATE-RETRY-REQUIRES-USER"
+    assert client.create_payloads == []
+
+    result = _manager(client, FakeGit()).create_app(
+        "新应用", path=tmp_path, retry_create=True,
+    )
+    assert result["app_id"] == "Ab002"
+    assert len(client.create_payloads) == 1
 
 
 @pytest.mark.parametrize("legacy_id", [None, "sales-dashboard", "sales"])

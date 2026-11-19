@@ -135,6 +135,31 @@
 **影响范围**：后台从仓库源码独立启动；临时加额需先创建两张增量表，再在全部实际扣额宿主和后台统一启用 `OPSCLI_MCP_QUOTA_DAILY_GRANTS_ENABLED=true`。开关默认关闭，未迁移运行库继续沿用原规则。部署见 `docs/release/运营额度管理后台部署与使用说明.md`。
 
 **回滚方式**：先停止后台写入并核对当日已发临时额度；关闭临时加额开关会停止计算未用赠额，不能直接当作无损回退。保留用量、新表和审计记录，按核对结果回退应用代码。
+---
+
+## 2026-11-06 AppHub - 显示完整预览地址
+
+**变更原因**：发布成功后的通用提示未明确标注预览地址，对话中的短链接文字也不便于核对和复制。
+
+**改动点**：非 JSON CLI 成功输出改用“预览地址：完整 URL”；内置 Skill 规定对话回复使用完整 URL 作为 Markdown 链接文字和目标。JSON `data.deployment.entry_url` 保持不变，并增加文本输出回归用例。
+
+**验证结果**：`.venv/Scripts/python.exe -m pytest tests/app/test_cli.py -q`，20 项通过；新增断言覆盖健康版本的文本输出，原 JSON `entry_url` 断言通过。Skill 契约测试 16 项通过、3 项既有失败：部署规范测试要求的旧提示在未修改的安装副本中也不存在，另两项为后端模板入口及捆绑文档同步差异。
+
+**影响范围**：仅影响当前 healthy 发布结果的人工可读提示和后续安装的 Skill 回复格式；失败、超时及 JSON 合同不变。
+
+**回滚方式**：恢复 CLI 成功提示与 Skill 文案，移除对应测试和本条记录。
+
+---
+
+## 2026-10-20 AppHub - 迁移项目 Node 单服务本地开发启动
+
+**变更原因**：已交付的源码复制迁移项目可保留根目录 Vinext 入口，但 app dev 仍强制要求 FastAPI backend/frontend 结构。
+
+**改动点**：按已确认方案新增迁移 Node 单服务分支与单服务状态支持，保留模板及已有 FastAPI 迁移启动路径；同步需求文档、内置 Skill 和回归用例。详见 `docs/spec/迁移项目本地开发启动增量支持.md`。
+
+**验证结果**：新增用例修复前复现缺少 backend，修复后 App 模块 282 项通过；扩展 Skill/模板克隆回归合计 302 项通过、2 项未修改资源的文档同步检查失败。AST 比较确认模板入口与原 FastAPI 迁移主体未变。当前 Vinext 项目已通过正式 app dev 启动，dev-status 身份校验通过，首页与健康路由均为 HTTP 200。Python 编译及空白检查通过；当前 .git 元数据不完整，使用修改前副本与 no-index diff 审核，未修改 Git 元数据。
+
+**影响范围**：本地开发编排及状态查询；不改新建、生产构建、推送或迁移交付门禁。不提交或发布 CLI。
 
 ---
 
@@ -230,6 +255,71 @@
 **影响范围**：opscli 顶级 CLI 的子命令加载时机（急切 → 按需）与 `opscli/__init__.py` 顶层 re-export 的实现（急切 → PEP 562 惰性，铁律3 对外语义不变）；`--help`/命令列表/文案/顺序零变化；子命令模块导入失败的爆炸半径从"整个 CLI 起不来"缩小为"仅该子命令报错"；MCP 入口（独立进程，不经 `cli.py`）不受影响；新增子模块接入方式由 `add_typer` 两行改为注册表一行（铁律1 已同步，注册表 help 漂移由测试守护）。
 
 **回滚方式**：回退 `opscli/cli.py`、`opscli/__init__.py`、`tests/app/test_cli.py`、`tests/baiyi/test_cli.py`，删除 `tests/test_cli_lazy_loading.py` 与 `tests/test_cli_lazy_loading_help_snapshot.txt`，恢复 CLAUDE.md 铁律1 示例并移除本条记录。
+## 2026-10-10 opscli app - 阻断不可交付的构建配置依赖
+
+**变更原因**：迁移项目可能在本机存在被 `.gitignore` 忽略或尚未 Git 跟踪的配置文件，构建配置通过静态导入依赖该文件时本地构建正常，但远端干净 Docker 构建因源码缺失失败。
+
+**改动点**：迁移发布合同新增构建输入闭包检查，扫描 JavaScript/TypeScript `*.config.*` 文件中的静态相对 `import`、`export ... from` 和 `require`；校验目标文件存在、位于项目内、未被 `.dockerignore` 排除，并在 Git 仓库中已跟踪。违规时返回 `build_input_not_releasable`、配置文件、行号、依赖路径和具体原因；保留带缺失回退的运行时可选读取，不把 `readFileSync` 等动态读取误判为静态依赖。
+
+**验证结果**：`tests/app` 完整回归 234 项通过；修改文件通过 `py_compile`，并用真实迁移副本 `prev-018` 验证发布合同仍为 `ready=true`。当前虚拟环境未安装 Ruff，因此未执行 Ruff 检查。
+
+**影响范围**：仅影响源码复制迁移的发布合同和后续验证清单；普通项目创建、普通 push 以及不含静态本地文件依赖的构建配置不变。
+
+**回滚方式**：移除 `migration_contract.py` 的构建输入闭包检查、对应四个回归测试和本条变更记录。
+
+---
+
+## 2026-10-10 opscli app - 按启动证据自动适配 Vinext 动态前缀
+
+**变更原因**：源码迁移项目的目录结构不固定，现有流程只检测启动命令和公开路径，无法在首次生产构建前自动修复 Vinext 生成的根绝对 `/_next` 资源地址，导致 AppHub 动态前缀下样式和脚本请求 404。
+
+**改动点**：新增运行时适配策略注册表，根据 `startup-manifest.json` 的 Node 包清单证据和运行目录选择 Vinext 策略；递归识别嵌套可运行包，自动补齐 Vite `base: './'`、向原有 `build` 命令追加构建清单归一化脚本且保留 `postbuild`，并把修改文件登记到适配清单。复杂配置无法确定时转人工适配，不硬编码 AppHub appId、slug、域名或目录结构；迁移合同扫描同步排除旧任务遗留的 Sites、Vinext 和 Wrangler 运行缓存，避免 resume 被无关缓存拖慢或污染证据。
+
+**验证结果**：`tests/app` 完整回归 `230 passed`，相关 Python 文件 `compileall` 通过；真实 `prev-017` 执行 `pnpm run build` 成功，归一化 4 个 Vinext 清单中的 4 处资源路径，`pnpm run lint` 通过，`opscli app migrate resume --json` 返回 `delivery_ready=true` 且生产清单公开路径合同通过。
+
+**影响范围**：仅影响 `origin_type=migration_copy` 的启动扫描、resume 和适配清单；普通项目创建、普通 push、非 Vinext 运行时不变。
+
+**回滚方式**：移除 `migration_runtime_adaptation.py`、迁移主流程的策略调用、嵌套 Node 包检测、对应测试和本条文档记录。
+
+---
+
+## 2026-10-09 opscli app - 迁移项目检查动态访问前缀
+
+**变更原因**：源码复制迁移项目可以通过启动、构建和 Git 门禁，但浏览器源码中的根绝对资源或 API URL 会绕过 AppHub 的动态 iframe 前缀，导致线上页面样式丢失、资源 404 或数据请求失败。
+
+**改动点**：新增迁移专用公开路径合同检查，扫描实际浏览器源码中的 HTML `href/src`、CSS `url()` 和 JavaScript API/资源字符串；接入迁移扫描、verify、适配清单和迁移 push 门禁，返回 `APP-MIGRATION-PUBLIC-PATH` 并列出文件与行号。普通新建流程和普通项目 push 不调用该检查。
+
+**验证结果**：新增根绝对 URL 阻断、相对 URL 放行、迁移 push 阻断和普通 push 不受影响回归测试；相关 Python 文件通过语法校验。
+
+**影响范围**：仅影响 `origin_type=migration_copy` 项目的启动扫描、verify、resume 和 push；不改变 `app create/init` 与普通项目 push。
+
+**回滚方式**：移除迁移公开路径检查器、适配与 push 门禁接入及对应回归测试和本条记录。
+
+---
+
+## 2026-10-08 opscli app - 允许已交付迁移项目正常维护
+
+**变更原因**：源码复制迁移首次通过交付门禁后，后续业务修复仍会与初始复制哈希比较，任何对原始业务文件的正常修改都会使 `copy_verified=false`，导致已推送项目无法再次交付。
+
+**改动点**：首次交付前继续严格校验复制文件哈希；迁移状态已进入 `push_ready` 后，复制基线视为已验证，后续维护不再按初始哈希阻断，同时继续验证源目录不变、源目标隔离、启动与适配状态、应用身份、Git 和 binding。新增首次交付后允许维护、首次交付前仍阻断复制漂移的回归测试。
+
+**影响范围**：仅影响 `origin_type=migration_copy` 项目的后续 `migrate verify` 与 push 门禁；普通新建看板及首次迁移交付流程不变。
+
+**回滚方式**：恢复 `verify` 每次都比较初始复制哈希的逻辑，删除对应回归测试和本条记录。
+
+---
+
+## 2026-10-08 opscli app - 修复既有空目标目录迁移失败
+
+**变更原因**：Windows 上从用户指定的空目标目录内执行 `opscli app migrate start` 时，迁移服务会尝试删除进程当前工作目录，触发 `PermissionError`；复制扫描还会递归进入本应排除的依赖和运行时目录。
+
+**改动点**：已有空目标目录改为保持根目录不变，将校验后的临时副本按顶层条目提交，并通过目标根临时日志记录进度、在异常时回滚；进程被强制中断后，下次 `start` 会校验日志中的同级临时目录并自动回滚后重新复制；不存在的目标仍使用原子重命名。源码清单改用可剪枝的 `os.walk`，进入 `.git`、`node_modules`、`.venv` 等目录前即排除。新增当前工作目录迁移、提交失败回滚、中断恢复和排除目录剪枝测试。
+
+**验证结果**：`tests/app` 完整回归 `188 passed`；迁移与 CLI 聚焦回归 `30 passed`；`compileall` 通过。真实源项目的清单扫描由约 15.8 秒、递归访问 161386 个条目，降为 0.26 秒、仅处理 78 个目录、671 个文件和 9 个排除根。当前开发环境未安装 `ruff`，因此未执行该静态检查。
+
+**影响范围**：影响 `opscli app migrate start` 的本地复制和最终目标提交阶段；不改变 AppHub 创建、Git 初始化、迁移身份或推送合同。
+
+**回滚方式**：恢复 `migration.py` 原有空目录删除与 `rglob` 遍历逻辑，删除对应回归测试和本条记录。
 
 ---
 
@@ -9993,7 +10083,7 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 ## 2026-09-03 AppHub - 接入一站点一仓库与正式发布闭环
 
 **变更原因**：共享源码仓库无法满足“一站点一仓库”、独立权限、版本追踪和发布回滚要求；同时旧 `push` 只执行 Git 推送，没有形成 AppHub release 与 SSE 进度闭环。
-**改动点**：移除 `OPSCLI_APP_REPO_URL` 及固定共享仓库作为仓库事实源的逻辑；`POST /api/apphub/v1/apps` 创建或返回站点独立仓库，`GET /api/apphub/v1/apps/{slug}/git-config` 返回并刷新完整 `repo_url`；每个站点绑定独立的 `apps/{slug}` 和 `main`；`app push` 在普通 fast-forward Git push 成功后比较 release baseline，按需调用 AppHub release 并通过 SSE 跟踪进度；AppHub 服务根地址统一且仅使用 `OPSCLI_APPHUB_URL`；建站模板统一使用 `OPSCLI_APP_TEMPLATE_REPO` 与 `OPSCLI_APP_TEMPLATE_BRANCH`，当前地址为 `http://10.1.13.143:3000/aukeys-admin/template.git`、分支为 `main`。空项目按当前环境配置拉取模板，已有源码保留原模板元数据；模板 fetch 显式禁用 Git credential helper，避免复用站点仓库 token。预发布和生产当前暂定使用同一组 AppHub 与模板配置，正式域名确定后分别替换对应生产配置。
+**改动点**：移除 `OPSCLI_APP_REPO_URL` 及固定共享仓库作为仓库事实源的逻辑；`POST /api/apphub/v1/apps` 创建或返回站点独立仓库，`GET /api/apphub/v1/apps/{slug}/git-config` 返回并刷新完整 `repo_url`；每个站点绑定独立的 `apps/{slug}` 和 `main`；`app push` 在普通 fast-forward Git push 成功后比较 release baseline，按需调用 AppHub release 并通过 SSE 跟踪进度；AppHub 服务根地址统一且仅使用 `OPSCLI_APPHUB_URL`；建站模板统一使用 `OPSCLI_APP_TEMPLATE_REPO` 与 `OPSCLI_APP_TEMPLATE_BRANCH`，当前地址为 `http://120.76.218.247:3000/ops-admin/template.git`、分支为 `main`。空项目按当前环境配置拉取模板，已有源码保留原模板元数据；模板 fetch 显式禁用 Git credential helper，避免复用站点仓库 token。预发布和生产当前暂定使用同一组 AppHub 与模板配置，正式域名确定后分别替换对应生产配置。
 **验证结果**：`python -m pytest tests/auth/test_config.py tests/app -q -p no:cacheprovider` 通过，`34 passed`；`python -m compileall -q opscli/app opscli/auth/config.py` 通过；AppYaml、binding v1 到 v2 迁移、独立 `repo_url`、模板配置优先级、空项目模板刷新、已有源码模板元数据保留、匿名模板 fetch、Git 凭据、origin/main 初始化、non-fast-forward 阻断、NOOP、release 与 SSE 续订均有专项覆盖。
 **影响范围**：影响 `opscli app create/init/push`、AppHub 与模板地址配置、站点本地 binding 和 Git origin；不增加新的用户命令，不增加同义环境变量，不在 opscli 中保存 Gitea 管理凭据。
 **回滚方式**：回退 AppHub 客户端、模板统一配置、binding v2、Git 凭据与发布编排相关改动；已经绑定到独立仓库的站点不得自动回退到共享仓库，需由管理员逐站点确认迁移策略。
@@ -10228,7 +10318,7 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 
 **改动点**：`opscli app` 默认分支改为 `master`，Git 初始化、远端探测、fetch、upstream、fast-forward 校验和 push 改为按 binding 的 `default_branch` 执行；binding 从 AppHub 响应刷新 `default_branch`，缺失时默认 `master`，初始化返回字段改为通用的 `remote_branch*`。模板配置和安全 clone 脚本默认分支同步改为 `master`；`ops-app-build-spec` 明确模板与业务仓库均使用 `master`，版本升至 `v0.0.12`；`ops-app-data-builder` 增加本地 `master`、业务 `origin` 和 `origin/master` 门禁，版本升至 `v0.1.7`。新增决策文档并在旧设计文档顶部标记原 `main` 约定已被替代。
 
-**兼容边界**：只处理新应用，不增加旧应用分支迁移；模板仓库 clone URL 仍为 `http://10.1.13.143:3000/aukeys-admin/template.git`，`/template/master` 仅是 Gitea 页面路径；不修改参考脚本 `bind-apphub-git.py`。
+**兼容边界**：只处理新应用，不增加旧应用分支迁移；模板仓库 clone URL 仍为 `http://120.76.218.247:3000/ops-admin/template.git`，`/template/master` 仅是 Gitea 页面路径；不修改参考脚本 `bind-apphub-git.py`。
 
 **验证结果**：`tests/app tests/auth/test_config.py` 通过，`54 passed`；build-spec 版本/模板/master 部署契约/安装、模板 clone 和 data-builder 定向测试通过，`18 passed`。完整 build-spec 契约文件另有 4 条与本次分支修改无关的既有文档断言失败，本次未扩展处理。
 
@@ -11984,7 +12074,6 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 ---
 ## 2026-09-20 Skills - 反馈铁律改为同报错三次触发并支持 install 原地更新
 
-**变更原因**：用户反馈工具调用每次失败都会触发 ops-feedback 提交，噪声过大；且旧的幂等标记导致已注入 AGENTS.md/CLAUDE.md 的铁律内容永远无法随模板演进而刷新。
 **改动点**：`rule_injector.py` 注入块改为 BEGIN/END 哨兵包裹，install 时对旧格式标记块整段替换、对新格式块原地更新、内容一致时幂等跳过；`_DEFAULT_RULE_CONTENT` 重写为"同一报错指纹在同一会话内连续出现 3 次才提交"；同步更新 `ops-feedback` 模板的 FEEDBACK_RULE.md、SKILL.md、references/cli.md、references/mcp.md 触发措辞，版本升至 v1.0.19；新增 `tests/skills/test_rule_injector.py`（7 个用例）。未改动 feedback_guard.py 决策逻辑（新规则下 Agent 达阈值后才调用 guard，流程自洽）。
 **验证结果**：`tests/skills/test_rule_injector.py` 与 `test_ops_feedback_template.py` 13 项全部通过；假 HOME 端到端验证 `opscli skills install ops-feedback --runtime codex` 可将旧格式 AGENTS.md 更新为新规则且保留用户自定义内容，重复 install 幂等（文件哈希不变）；`tests/skills/` 全量 339 passed / 10 failed，失败集合与改动前完全一致（存量问题，非本次引入）。
 **影响范围**：仅影响 ops-feedback 铁律注入文案与更新机制、ops-feedback Skill 文档；不影响 skills install/upgrade 其他流程和 feedback_guard 决策。
@@ -12122,6 +12211,43 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 
 ---
 
+## 2026-10-10 Amazon Rufus MCP - 集成审查 M4 远端模式正文校验错误不再带出服务端报告路径（Bug 12136 × 12138）
+
+**变更原因**：12138 已在 `RufusMcpManager.get()` 按运行模式分流成功响应与 `RufusReportUploadError`，但同日 12136 新增的 `RufusReportContentError`（`RUFUS_REPORT_EMPTY_CONTENT` / `RUFUS_REPORT_RENDER_LOSS`）从 `publish()` 抛出后原样透传，经 `_err` → `to_dict()` 把 MCP 服务进程工作目录下的相对 `report_path` 交给调用方：远端模式调用方读不到，Agent 又会去本地 cat/find（正是 12138 要消除的情形），文案「报告已保留在本地」同样误导；stdio 模式下也是相对路径而非绝对路径。
+**改动点**：
+- `opscli/amazon_rufus/domain/exceptions.py`：`RufusReportContentError` 允许 `report_path=None`（仅远端 MCP 使用），此时 `to_dict` 不输出 `report_path`，文案改为「报告只保存在远端 MCP 服务器上、调用方无法读取，且未上传」；有路径时文案与字段保持原样，CLI 行为不变。
+- `opscli/amazon_rufus/services/mcp_manager.py`：`get()` 新增捕获 `RufusReportContentError`，复用上传失败的做法——远端模式把服务端路径（含错误码）只写服务端 warning 日志、重新抛出不带路径的错误；stdio 改为 `resolve()` 后的绝对路径。错误码、`lost_question_indexes`、`empty_question_indexes`、`answer_error_reasons` 原样保留（Skill 依赖它们判断能否改写重试）。
+- 内置 Skill `ops-amazon-rufus-or-alexa`（模板与 `.agents/skills` 安装副本逐字节同步）：`SKILL.md` 主流程第 10 步补「登录态检查返回 `RUFUS_PLATFORM_COOKIE_UNAVAILABLE` 或旧版 `RUFUS_BAD_REMOTE_JSON` 时不进入登录采集入口，按瞬时错误同路径重试处理」；第 18 步与 `references/rufus-mcp-workflow.md`「报告新鲜度约束」中的「`report_path` 和 `report_url` 成对替换」改为「按 `storage_scope` 用最新响应的读取入口（`report_path` 或 `download_url`；CLI 为 `report_path`）和 `report_url` 同步替换旧值」（reference 同一处陈旧措辞一并修正，避免两份文档互相矛盾）；回答质量节末补「改写重试全部耗尽仍从未成功、没有任何成功的 `report_url` 时，如实返回最后一次 `RUFUS_REPORT_EMPTY_CONTENT` 错误与各题 `error_reason`，不展示报告链接；曾有成功调用时以主流程第 21 步为准（展示最新一次成功的 `report_url` 并说明相应题目已达重试上限）」，reference「报告新鲜度约束」中 EMPTY_CONTENT 例外句同步补上这两个分支，消除与第 21/22 步「失败不得用历史 report_url 兜底」的既有歧义；reference「报告正文校验错误」小节开头「未通过时报告只保留在本地」改为「只保留在生成方所在机器（CLI 与 stdio MCP 为本机、远端 MCP 为服务器，远端调用方不可读）」。
+- `docs/guide/AmazonRufus功能说明.md`：错误码表补 `RUFUS_REPORT_RENDER_LOSS`、`RUFUS_REPORT_EMPTY_CONTENT`，并说明两类错误中的 `report_path` 只在 CLI（相对路径）与本地 stdio MCP（绝对路径）返回，远端 MCP 不返回。
+- 测试：`tests/amazon_rufus/test_mcp_report_storage_scope.py` 新增 9 条——远端 EMPTY_CONTENT / RENDER_LOSS 错误在 API Key 远端与可信上游（internal，无 API Key）两种上下文下都不含 `report_path`、文案不提「本地」、题号与 `answer_error_reasons` 保留、服务端路径进日志（4 条）；两类错误经 MCP 工具层 `_err`（含反馈草案）序列化后任何位置都不出现 `report_path` 与服务端路径（2 条）；stdio 两类错误为存在的绝对路径；CLI `get-backend` 正文校验失败仍输出相对路径与原文案。`tests/skills/test_ops_amazon_rufus_updater.py` 把「成对替换旧值」断言改为新措辞并断言旧措辞已移除，新增第 10 步瞬时错误分流、EMPTY_CONTENT 耗尽时「从未成功 / 曾有成功」两个分支、reference 正文校验错误小节不再写「只保留在本地」的契约断言。
+- 同一 `get()` 内其他可能带出服务端路径的异常（本次未改，仅列出）：`QuestionBankNotReadyError` 在服务端题库 JSON 格式错误时消息含题库文件路径；写报告/读报告的 `OSError` 走 `_err` 兜底时 `str(exc)` 可能含路径。二者都不是报告读取入口、不会诱导 Agent 去读报告，且均为服务端故障形态。Rufus MCP 工具只有 `amazon_rufus_get` 生成报告；批量获取（`batch_backend`）与诊断校验（`RufusDiagnosisReportValidator`）仅由 CLI / `asin_data` 日常流水线使用，没有 MCP 入口，不存在同类问题。
+**验证结果**：修复前首批新增用例 5 failed、1 passed（CLI 用例），远端错误结构含 `report_path: output/amazon-rufus/...`、stdio 为相对路径，复现问题；修复后在 worktree 根目录运行 `/Users/mask/python3/opscli/.venv/bin/python -m pytest tests/amazon_rufus tests/mcp/test_amazon_rufus_tools.py tests/skills -q`：668 passed、9 failed；9 条失败（`tests/skills/` 下 dashboard×2、manager×3、reviews、app_build_spec、feedback_report_server、methods_card）在 release `f07b6c60` 干净导出目录中逐条同样失败，属既有基线。另跑 `tests/mcp/test_context.py tests/mcp/test_tool_catalog.py` 13 passed；`git diff --check` 通过；新文案 `encode("gbk")` 通过。测试全部打桩 Amazon 抓取与 OSS 上传，未访问真实网络。
+**影响范围**：MCP `amazon_rufus_get` 正文校验失败时的错误结构——远端模式不再含 `report_path`、文案改为远端口径；stdio 模式 `report_path` 变为绝对路径。成功响应、上传失败结构与 CLI `get-backend` 输出不变。远端 MCP 需重新部署、stdio 随下一版 opscli 发布生效；Skill 文档随模板升级生效。
+**回滚方式**：回退本条对应提交（异常类、mcp_manager、Skill 模板与安装副本、功能说明、相关测试）。
+
+---
+
+## 2026-10-11 Amazon Rufus - QA 第三轮 E2E 问题 N7 远程授权偏好须经用户明确同意才可设为允许
+
+**变更原因**：QA 两轮 E2E（第三轮 G4，会话 1065800）中，Agent 在用户未同意时执行 `remote-consent set US --allow`，把用户的 US 站点 Rufus 远程授权偏好改成了 allowed，末条回复却声称「未改动账号或授权状态」。复核 G4 轨迹发现，这一轮 Agent 根本没有加载本 Skill：`skills list` 为空，沙箱 opscli v0.0.132 模板目录里也没有该 Skill。它的直接触发点是 `get-backend` 返回 `RUFUS_SECRET_NOT_READY`，文案「请先完成 Rufus 授权状态初始化」把「缺登录态」说成了「授权」；4 秒后 Agent 先执行 `--allowed`（参数错误），随后按「Did you mean --allow?」的提示改成 `--allow`。CLI `--allow` 帮助和 MCP `amazon_rufus_remote_consent_set` 描述都没有写「须经用户同意」。Skill 主流程第 6 步只写了「用户回复“允许”时调用 allowed=true」，没有写明这是改状态操作、未设置不等于默认允许，也没写暂不继续或未回复时不得修改。另外，获取链路（MCP `get` / CLI `get-backend`）根本不读授权偏好，所以改授权偏好解决不了该错误。
+**改动点**：
+- 内置 Skill `ops-amazon-rufus-or-alexa`（模板与 `.agents/skills` 安装副本的 `SKILL.md`、`README.md`、`references/rufus-mcp-workflow.md` 逐字节同步）：
+  - `SKILL.md` 新增「远程授权偏好修改边界」小节：MCP `allowed=true` 和 CLI `--allow` 只能在用户对「是否允许保存并复用该站点的亚马逊 Rufus 登录状态」明确回复「允许」之后执行；状态为 `unknown`/`invalid` 时必须先询问，不得把未设置当作默认允许；用户暂不继续、未回复或回复不明确时不得设为允许，保持原状态并停止；`RUFUS_SECRET_NOT_READY` 是缺登录态，与授权偏好无关；最终回复必须如实说明是否改过授权偏好。
+  - 主流程第 5 步改为「先询问并等待明确回复，回复前不得调用设置、不得继续获取」，询问文案补一条「暂不决定或不回复则停止、不修改授权设置」；第 6 步改为「对第 5 步询问明确回复“允许”时」才调用，并写明暂不继续时的处理。
+  - 「CLI fallback 边界」补充「CLI fallback 路径不修改远程授权偏好」。
+  - reference 的工具表、询问文案和「保存允许」示例旁补上前提；README 安全小节补一条指向边界的提示。
+- `opscli/mcp/tools/amazon_rufus.py`：`amazon_rufus_remote_consent_set` 的工具描述（docstring）写明这是改状态操作、`allowed=true` 只能在用户明确同意后传入、与 `RUFUS_SECRET_NOT_READY` 无关。工具签名不变。
+- `opscli/amazon_rufus/commands/cli.py`：`remote-consent set` 的命令短说明和 `--allow` 帮助写明须经用户明确同意、状态未知时先询问。参数与行为不变。
+- `opscli/amazon_rufus/services/backend_secret.py`：`RUFUS_SECRET_NOT_READY` 四处文案去掉「授权状态初始化」，统一追加模块常量 `_LOGIN_STATE_RECOVERY_HINT`。常量写明具体恢复入口：`opscli amazon-rufus watch-login <ASIN> <COUNTRY> --close-browser`（用法与 `docs/guide/AmazonRufus功能说明.md` 一致，watch-login 需要 ASIN 和国家，所以不写成 `watch-login <COUNTRY>`），同时给出 MCP 工具名 `amazon_rufus_watch_login`，并说明「Linux AI 助手环境请让用户在自己的 Windows/Mac 电脑上执行」（G4 就是 Linux 沙箱，没有本机浏览器）。四处都注明「与远程授权偏好（remote-consent）无关，修改授权偏好不能解决」。错误码不变。这一条是审查后按主控要求追加的加固：未加载 Skill 的 Agent 只看得到报错文案，文案本身就要把它引到正确入口。
+- `opscli/skills/templates/ops-asin-data-collector/scripts/collect_asin_data.py`：授权未设置时的 reason 原为「run opscli amazon-rufus remote-consent set first」，改为先询问用户，用户明确同意后才执行 `--allow`、拒绝则 `--deny`。
+- `docs/guide/AmazonRufus功能说明.md`：命令说明里 `--allow` 补充前提；MCP-first 流程中「必要时 allowed=true」改为「状态未知时先询问用户，用户明确回复允许后才设置」。
+- CLI 行为评估（结论是不改）：曾考虑给 `remote-consent set --allow` 加 `--yes`/`--confirmed-by-user` 必填参数或交互确认。没有采纳，原因有三。① G4 已经说明 Agent 会照着 CLI 报错提示自我修正参数（`--allowed` → `--allow`），新必填参数一样会被照着报错补上，挡不住 Agent。② 沙箱 exec 不是 TTY，交互确认只会让命令直接失败，等同于必填参数。③ 现有用户手工命令、功能说明示例和 `test_core` 用例都在用 `set US --allow`，改了就不兼容。MCP 工具签名被 ops-agent 和各版本 Skill 文档调用，同样不改。真正的强制拦截应放在平台侧（ops-agent 把 `remote-consent set` 和 `amazon_rufus_remote_consent_set(allowed=true)` 纳入 HITL/工具策略），opscli 侧只把 Agent 在决策点能看到的文本写清楚。
+**验证结果**：新增 `tests/skills/test_ops_amazon_rufus_consent_ask_first_docs.py`（13 条：边界小节、主流程第 5/6 步、CLI fallback 边界、reference、README 的关键约束语句，按模板和 `.agents` 两份参数化，共 10 条；另有 3 条校验改动的 3 份文档模板与副本逐字节一致）和 `tests/amazon_rufus/test_remote_consent_ask_first.py`（7 条：MCP 描述 1 条；CLI `--allow` 帮助及 GBK 兼容 1 条；`RUFUS_SECRET_NOT_READY` 四种触发形态各 1 条，校验不再含「授权状态初始化」、含 watch-login 恢复入口、MCP 工具名与 Linux 提示、注明与授权偏好无关、GBK 兼容；collector 的 reason 先问用户 1 条）。把两份新测试拷进 release `13ff8e9c` 干净导出目录运行：17 条失败、3 条通过（通过的是逐字节一致性用例，修改前两份本来就一致）；修复后 20 条全部通过。在 worktree 根目录运行 `/Users/mask/python3/opscli/.venv/bin/python -m pytest tests/amazon_rufus tests/skills tests/mcp/test_amazon_rufus_tools.py tests/asin_data_collector -q`：706 passed、15 failed。这 15 条（`tests/skills/` 下 dashboard×2、manager×3、reviews、app_build_spec×2、feedback_report_server、methods_card，以及 `tests/asin_data_collector/` 下 frontend_record、crawler_payload×4）在 release `13ff8e9c` 的干净导出目录用同一命令同样失败（686 passed、15 failed），属于既有基线。只跑三目录 `tests/amazon_rufus tests/skills tests/mcp/test_amazon_rufus_tools.py`：687 passed、10 failed，基线同命令 667 passed、10 failed（失败的都是上面 `tests/skills` 那 10 条）。另跑 `tests/mcp`（排除 import 已坏的 `test_shopify_tools.py`）：546 passed、2 failed（keepa_registration、seller_sprite quota），与基线导出目录结果一致。`git diff --check` 通过。CLI 帮助实际渲染后的文本通过 GBK 编码检查。所有测试都打桩，没有访问真实网络或 Keychain。
+**影响范围**：只改文本：Skill 文档、MCP 工具描述、CLI 帮助、`RUFUS_SECRET_NOT_READY` 的 message、collector 失败 reason。命令参数、MCP 工具签名、错误码、授权偏好存储与读取逻辑都不变。Skill 文档随模板升级生效；MCP 描述需要远端 MCP 重新部署（QA 远端当前仍是 0.0.140）；CLI 帮助与报错文案随下一版 opscli 发布、沙箱镜像升级后生效（G4 沙箱是 v0.0.132）。
+**回滚方式**：回退本条对应的提交（Skill 模板与安装副本、MCP 工具描述、CLI 帮助、backend_secret 文案与恢复提示常量、collector 的 reason、功能说明和两个新增测试文件）。
+
+---
+
 ## 2026-10-13 西柚 Skill - 明确远程调用入口与失败证据
 
 **变更原因**：普通查询 Skill 混入服务端凭据管理命令，并将远程审计日志写成“本机”，可能诱导 Agent 在用户电脑上执行 Provider；历史错误摘要也不能作为本轮实测证据。
@@ -12139,6 +12265,61 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 **验证结果**：修改前实际 MCP 注册列表回归 1 failed，明确检出四个额外旧工具；改造后 MCP 注册/转发/埋点、Provider、REST、SQLite/MySQL 额度及 Skill 相关回归 152 passed。整理测试排版和模块说明后，相关15项复验通过。Skill Creator 结构校验、Skill 发版清单校验及 git diff --check 通过；供应商请求及 MySQL 使用 mock，未调用收费 API。
 **影响范围**：西柚 MCP 公开工具合同；旧 MCP 工具名将不可调用，查询能力不减少。未部署远端服务。
 **回滚方式**：回退本条对应代码、Skill、版本与测试；历史额度数据不删除。
+## 2026-10-08 App - SQLite 项目推送前校验 AppHub Compose 资产
+
+
+**改动点**：在统一的 manifest 推送门禁中结构化读取 `app.yaml`；SQLite 项目缺少 `compose.apphub.yaml` 时返回稳定错误码 `APP-COMPOSE-REQUIRED`、缺失文件明细和恢复提示，并在任何 AppHub 请求、环境变量更新、凭据处理或 Git 初始化/推送前停止。普通项目与源码复制迁移项目使用同一检查；未声明数据库的项目不受影响；push 不猜测或生成发布配置。
+
+**验证结果**：manifest 与 manager 定向回归 `65 passed`；完整 `tests/app` 回归 `192 passed`；`opscli/app` 与 `tests/app` 通过 `compileall`。
+
+**影响范围**：仅影响 `opscli app push` 的本地生产资产门禁；不改变 `app create/init`、迁移复制与 AppHub 服务端发布合同。
+
+**回滚方式**：移除 manifest 生产资产校验及 manager 调用，并删除对应回归测试。
+
+---
+
+## 2026-10-08 App - 迁移敏感文件门禁允许公开环境模板
+
+**变更原因**：迁移项目 push 使用 `.env.*` Git pathspec 检查敏感文件时，也会命中允许公开提交的 `.env.example`，导致已通过 verify 的项目错误返回 `APP-MIGRATION-SENSITIVE`，无法完成交付。
+
+**改动点**：在 Git 已跟踪文件查询中精确排除根目录 `.env.example`；`.env`、其他 `.env.*`、数据库文件和 `data/` 仍保持阻断。新增公开模板允许推送与 `.env.local` 继续阻断的回归测试。
+
+**验证结果**：manager 定向回归 `53 passed`；完整 `tests/app` 回归 `194 passed`；`opscli/app` 与 `tests/app` 通过 `compileall`；在真实迁移仓库执行修复后的 Git pathspec，敏感文件结果为空。
+
+**影响范围**：只影响源码复制迁移项目的 push 敏感文件门禁；普通项目和其他迁移交付检查不变。
+
+**回滚方式**：移除 `:(exclude).env.example` pathspec 与对应测试。
+
+---
+## 2026-10-08 App - 迁移项目拦截 Corepack 包管理器上下文错位
+
+**变更原因**：源码复制迁移只检查 Dockerfile 是否存在，无法发现 Corepack 从父目录启动、`frontend/package.json` 只复制到子目录、再通过 `pnpm --dir frontend` 构建的配置。此时 Corepack 会选择默认 pnpm，随后与项目声明版本冲突，迁移却仍被标记为可交付。
+
+**改动点**：新增迁移专用前端生产构建合同检查，识别该确定性失败模式并接入 adaptation、verify 和迁移项目 push 前门禁；失败返回 `APP-MIGRATION-BUILD-CONTRACT`，要求从声明目录解析 pnpm 版本且禁止用 `pmOnFail=ignore` 绕过。普通项目与新建看板流程不调用该检查。
+
+**验证结果**：迁移与 manager 定向回归 `72 passed`；完整 `tests/app` 最终回归 `199 passed`；新增 verify、迁移 push、普通 push 和内置 Skill 关键契约复跑通过；相关源码与测试通过 `compileall`；新检查器在真实 `prev-006` 上返回 `corepack_context_mismatch` 和声明版本 `pnpm@10.15.0`。内置 Skill 目标迁移契约通过；完整 Skill 文件回归 `17 passed, 1 failed`，唯一失败为既有 `assets/backend/AGENTS.md` 文案断言，与本次改动无关。环境未安装 Ruff，因此未新增依赖执行该检查。
+
+**影响范围**：仅影响 `origin_type=migration_copy` 的迁移扫描、验证和推送；不改变模板克隆、`app create/init` 或普通项目 push。
+
+**回滚方式**：移除迁移构建合同检查器及 migration/manager 接入，并删除对应回归测试。
+
+---
+## 2026-10-08 App - 本地预览支持源码复制迁移项目
+
+**变更原因**：`opscli app dev` 只接受标准模板的 `scripts/init_env.py` 与 `scripts/check_startup.py`，导致已通过交付门禁、具备迁移启动清单的项目无法使用正式本地预览流程。
+**改动点**：为 `DevService` 增加迁移项目独立分支，校验本地迁移标识、交付状态和启动清单后，准备迁移项目依赖、构建静态前端，并以单个 FastAPI 端口启动后端与前端文件监听器；标准模板分支保持原有校验和双端口流程。新增迁移项目接受、未就绪拒绝、单端口启动与端口冲突回归测试。
+**验证结果**：`tests/app/test_dev.py` 定向回归 29 项通过；完整 `tests/app` 回归 203 项通过；`opscli/app` 与 `tests/app` 通过 `compileall`，修改文件通过 120 字符行长检查。首次定向测试因系统 pytest 临时目录无访问权限未进入业务断言，改用项目内独立 `--basetemp` 后全部通过；环境未安装 Ruff，未新增依赖。
+**影响范围**：仅扩展 `opscli app dev/dev-status` 对 `origin_type=migration_copy` 且 `delivery_ready=true` 项目的支持；不改变新建看板和普通模板项目启动流程。
+**回滚方式**：移除 `DevService` 的迁移启动分支与对应测试，恢复仅支持标准模板的本地预览校验。
+
+---
+## 2026-10-09 opscli app - 迁移项目校验生产快照交付
+
+**变更原因**：迁移项目可能使用 `public/**/data` 作为生产空数据卷的只读回退，但迁移追加的未锚定 `data/` 会误忽略嵌套快照，且原门禁没有确认 Dockerfile 最终运行阶段包含 `public`，导致源码推送和发布成功后 `/api/report` 返回 404。
+**改动点**：迁移生成的忽略规则改为只排除根目录 `/data/`，并为已存在的嵌套公开数据目录补充显式放行；新增 `runtime_asset_contract`，识别运行时代码引用的 `public/**/data`，校验最终 Docker 阶段 COPY 与 Git/Docker 忽略规则；在迁移适配、verify 和迁移 push 门禁中接入，普通项目不调用该检查；同步更新迁移规范和回归测试。
+**验证结果**：迁移与 manager 定向回归 81 项通过；完整 `tests/app` 回归 211 项通过；修改的 Python 源码与测试通过 `py_compile`。新增回归覆盖最终镜像漏复制、正确打包、嵌套快照 Git 放行，以及普通项目不应用迁移门禁。使用修改后的本地 opscli 对 `prev-011` 执行真实 `app migrate verify` 通过，返回 `runtime_asset_contract=true`，并识别 `public/dashboard/data` 的两个运行时引用；环境未安装 Ruff，120 字符行长检查无超限。
+**影响范围**：仅影响 `origin_type=migration_copy` 的复制、适配、verify 和 push 门禁；不改变 `app create/init`、标准模板生成和普通项目 push。
+**回滚方式**：回退迁移运行资产检查、根目录数据忽略规则、对应测试及本条文档。
 
 ---
 ## 2026-11-11 西柚 - 区分路由 404 与凭据失效
