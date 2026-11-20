@@ -33,6 +33,8 @@ class FakeClient:
         self.accessible_calls = 0
         self.detail_calls: list[str] = []
         self.git_calls: list[str] = []
+        self.capacity_calls: list[str] = []
+        self.capacity_error: AppHubHttpError | None = None
         self.scope = "qa-owner-1"
         self.guard_dir = TemporaryDirectory(prefix="opscli-create-test-")
         self.control_plane_url = "https://apphub.qa.aukeyit.com"
@@ -101,6 +103,12 @@ class FakeClient:
     def get_app(self, app_id: str) -> dict:
         self.detail_calls.append(app_id)
         return dict(self.apps[app_id])
+
+    def check_capacity_before_push(self, app_id: str) -> dict:
+        self.capacity_calls.append(app_id)
+        if self.capacity_error:
+            raise self.capacity_error
+        return {"allowed": True, "enabled": False, "status": "unavailable"}
 
     def get_git_config(self, app_id: str) -> dict:
         self.git_calls.append(app_id)
@@ -637,6 +645,29 @@ def test_push_only_pushes_source_and_never_publishes(tmp_path: Path) -> None:
         "您可以前往运营系统查看发布状态、或进行站点权限设置。"
     )
     assert "title: 本地标题" in (tmp_path / "app.yaml").read_text(encoding="utf-8")
+
+
+def test_push_capacity_rejection_prevents_commit_and_remote_push(tmp_path: Path) -> None:
+    BindingStore().save(
+        tmp_path,
+        SiteBinding(
+            app_id="Ab123", app_name="销售看板", slug="sales-dashboard",
+            repo_url=_repo_url("sales-dashboard"), git_username="owner",
+            apphub_url="https://apphub.example/api/v1",
+        ),
+    )
+    _write_manifest(tmp_path, app_id="Ab123", title="本地标题")
+    client = FakeClient()
+    client.capacity_error = AppHubHttpError("APP-CAPACITY-EXCEEDED", "容量超过限额，需申请更多容量")
+    git = FakeGit()
+    git.initialized_roots.add(tmp_path)
+
+    with pytest.raises(AppHubHttpError) as caught:
+        _manager(client, git).push(tmp_path, message="增加报表")
+
+    assert caught.value.code == "APP-CAPACITY-EXCEEDED"
+    assert client.capacity_calls == ["Ab123"]
+    assert git.push_calls == []
 
 
 def test_push_without_source_change_does_not_report_push_success(tmp_path: Path) -> None:

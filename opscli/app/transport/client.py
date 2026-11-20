@@ -65,6 +65,12 @@ class AppHubClient:
         """按大小写敏感的公开 ID 获取唯一应用。"""
         return self._request_json("GET", f"/apps/{_segment(validate_app_id(app_id))}")
 
+    def check_capacity_before_push(self, app_id: str) -> dict[str, Any]:
+        """只读已采集快照；超额和数据不可用由 AppHub 返回稳定错误码。"""
+        return self._request_json(
+            "GET", f"/apps/{_segment(validate_app_id(app_id))}/capacity/push-check"
+        )
+
     def get_deployment_by_commit(self, app_id: str, commit_sha: str) -> dict[str, Any]:
         if not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
             raise AppHubHttpError("APP-COMMIT-INVALID", "提交 SHA 必须是 40 位小写十六进制。")
