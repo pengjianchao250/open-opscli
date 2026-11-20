@@ -165,6 +165,7 @@ class AppManager:
                 manifest_policy="validate",
             )
         )
+        self.client.check_capacity_before_push(binding.app_id)
         git_result = self.git_service.push_all(
             root,
             repo_url=binding.repo_url,

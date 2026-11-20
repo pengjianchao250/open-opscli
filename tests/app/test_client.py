@@ -28,6 +28,21 @@ class FakeAuth:
         return {"data": {"id": "42"}}
 
 
+def test_capacity_check_uses_owner_bearer_and_preserves_error_code() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/apps/Ab123/capacity/push-check"
+        assert request.headers["Authorization"] == "Bearer ops-jwt"
+        assert "cookie" not in request.headers
+        return httpx.Response(409, json={"code": "APP-CAPACITY-EXCEEDED",
+                                         "message": "容量超过限额，需申请更多容量"})
+
+    client = AppHubClient(base_url="https://apphub.example", auth_client=FakeAuth(),
+                          http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(AppHubHttpError) as caught:
+        client.check_capacity_before_push("Ab123")
+    assert caught.value.code == "APP-CAPACITY-EXCEEDED"
+
+
 def test_commit_status_and_complete_log_use_member_bearer_paths() -> None:
     paths = []
 
