@@ -424,6 +424,8 @@ class KeepaApiManager:
             data=data,
             quota=quota,
             warnings=warnings,
+            raw_response=raw_response,
+            additional_sheets=formatted.extra_sheets() or {},
         )
         _write_json(result_path, result.to_dict())
         self._submit_collection_result(request=request, result=result)

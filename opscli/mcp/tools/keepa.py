@@ -37,6 +37,8 @@ from .export_fallback import attach_json_data_fallback, build_export_payload_wit
 from .helpers import _err, _get_auth_pair, _ok, _parse_json_arg
 
 _KEEPA_API_MODE: ContextVar[bool] = ContextVar("keepa_api_mode", default=False)
+# 显式视图仅在 REST 请求内有效，不改变 MCP 签名与 REST 默认合同。
+_KEEPA_API_VIEW: ContextVar[str | None] = ContextVar("keepa_api_view", default=None)
 _logger = logging.getLogger("opscli.keepa.mcp")
 
 
@@ -169,6 +171,7 @@ async def _keepa_run_impl(
     """执行 Keepa，并允许 MCP Runtime 注入内部沉淀提交器。"""
     started_at = time.monotonic()
     api_mode = _KEEPA_API_MODE.get()
+    api_view = _KEEPA_API_VIEW.get() if api_mode else None
     call_params = {
         "scenario": scenario,
         "site": site,
@@ -202,7 +205,9 @@ async def _keepa_run_impl(
             upload_export=not api_mode,
         )
         cached = None
-        if cache_repository is not None and cache_environment:
+        # 历史缓存只保证 Dataset 主表，不能重建完整上游对象与顶层元数据。
+        # 显式视图必须使用本次完整结果；旧模式/MCP 保留已有的缓存策略。
+        if api_view is None and cache_repository is not None and cache_environment:
             cached = await find_cached_result(
                 cache_repository,
                 source_system="keepa",
@@ -229,6 +234,20 @@ async def _keepa_run_impl(
         if collection_submitter is not None:
             manager_kwargs["collection_submitter"] = collection_submitter
         result = await KeepaApiManager(**manager_kwargs).run(request)
+        if api_view is not None:
+            # 每次仅输出一个视图；格式化主表拆出的明细不能再次丢失。
+            data = result.raw_response if api_view == "raw" else {
+                "rows": result.data, "tables": result.additional_sheets,
+            }
+            response = _ok(_strip_sensitive(data))
+            response["meta"] = {
+                "job_id": result.job_id, "scenario": result.scenario,
+                "site": result.site, "view": api_view, "row_count": result.row_count,
+            }
+            warnings = _public_warnings(result.warnings)
+            if warnings:
+                response["meta"]["warnings"] = warnings
+            return response
         public_result = (
             _public_api_result(result.to_dict())
             if api_mode
