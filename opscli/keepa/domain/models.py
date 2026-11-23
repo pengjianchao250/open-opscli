@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -58,10 +59,18 @@ class KeepaScenarioResult:
     data: list[Any] = field(default_factory=list)
     quota: dict[str, Any] = field(default_factory=dict)
     warnings: list[dict[str, Any]] = field(default_factory=list)
+    # 原始响应只在本次执行内交给 REST；不重复落盘或进入 MCP 摘要。
+    raw_response: dict[str, Any] = field(default_factory=dict, repr=False)
+    additional_sheets: dict[str, list[dict[str, Any]]] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         """转换为 MCP/CLI 返回结构。"""
-        payload = asdict(self)
+        # 先排除原始响应再复制，避免大批历史/Offer 数据被 asdict 无谓深拷贝。
+        payload = {
+            item.name: deepcopy(getattr(self, item.name))
+            for item in fields(self)
+            if item.name not in {"raw_response", "additional_sheets", "export"}
+        }
         payload["export"] = self.export.to_dict() if self.export else None
         return payload
 

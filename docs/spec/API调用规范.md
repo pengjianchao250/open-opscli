@@ -29,6 +29,13 @@ opscli 服务端以 `opscli-mcp` 为唯一对外 HTTP 入口：REST API 与 MCP 
 - `opscli-collector-mcp` / `opscli-collector-monitor`：纯 MCP 服务，**不带 REST 路由**。
 - `create_api_app()` 的业务路由已通过 FastAPI 依赖执行 AppHub 鉴权；`wrap_mcp_app()` 组合后，外层 `ApiKeyAuthMiddleware` 只保护 `/mcp`、`/sse`。
 
+### 1.3 业务数据完整性
+
+- REST 的完整结果不得直接复用 MCP 的预览、行数摘要或只含展示列的主表，导致 CLI 完整业务数据无法获取。新增嵌套字段应自动保留，不按已知字段逐个补丁。
+- Keepa 始终使用 `/api/v1/keepa/run`：不传 `view`（或 null）保留原有格式化主表 `data.data` 合同；需要完整取数时在 JSON 请求体显式增加 `view=raw`，`data` 承载完整原始业务对象，`meta` 独立承载任务信息；`view=formatted` 返回 `data.rows` 及全部 `data.tables` 明细。每次仅输出所选视图，不新增 `data.response`，不增加 v2 路径。`export_format` 不决定 REST 业务字段是否返回；账号额度、凭据与服务端路径仍隐藏。其他 API 仅在存在同类需要时单独增加可选参数，不统一强制迁移。
+- 西柚 `/xydc/run` 的 `data` 透传供应商业务响应；query 的结果保留分页与截断标记；SellerSprite 的 `/result`（以及 JSON `/export`）保留 CLI JSON 工作簿的 `columns/rows/additional_sheets`。任务状态快照不代替完整结果接口。
+- 修改取数出口时，应使用嵌套数组、未知扩展字段、空结果与分页元数据回归验证；不能仅验证请求成功或主表行数。
+
 ---
 
 ## 2. 鉴权规范（A-Auth）

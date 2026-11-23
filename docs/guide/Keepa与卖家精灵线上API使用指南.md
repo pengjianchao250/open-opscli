@@ -8,6 +8,8 @@
 
 本文面向网站、内部服务和自动化任务调用方，说明 Keepa 与卖家精灵线上 REST API 的鉴权方式、接口路径、请求参数、异步任务流程、返回结构和错误处理。
 
+2026-11-20 补充：当前仓库为原 `/api/v1/keepa/run` 新增可选 `view` 参数，部署后可按需使用。既有示例不传 `view`，继续返回旧结构；显式 `"view":"raw"` 返回完整业务对象与独立 `meta`，`"view":"formatted"` 返回主表及全部明细。完整合同见 [API 使用文档](API使用文档.md#63-keepa前缀-apiv1可选完整业务视图)，无需更换接口或认证方式。
+
 ## 1. 接入准备
 
 ### 1.1 环境变量
@@ -173,7 +175,8 @@ Invoke-RestMethod -Uri "$baseUrl/api/v1/keepa/scenarios" -Headers $headers -Meth
 | `scenario` | string | 是 | 无 | 1-64 字符，取值见场景表 |
 | `params` | object | 否 | `{}` | 场景业务参数 |
 | `site` | string | 否 | `US` | 2-8 字符，支持站点见下表 |
-| `export_format` | string | 否 | `xls` | `xls`、`xlsx`、`json`；REST 均直接返回格式化数据 |
+| `export_format` | string | 否 | `xls` | `xls`、`xlsx`、`json`；控制导出文件，不决定响应视图 |
+| `view` | string/null | 否 | `null` | 部署本次扩展后支持；不传或 null 保持旧结构，`raw` 返回完整原始业务对象，`formatted` 返回主表及全部明细，显式选择时返回 `data/meta` 新信封 |
 | `job_id` | string | 否 | 自动生成 | 1-128 字符，只允许字母、数字、点、下划线和连字符，首字符必须为字母或数字 |
 | `reserve_tokens` | integer | 否 | 服务决定 | 大于等于 0，用于 Keepa token 预留 |
 | `force` | boolean | 否 | `false` | 是否忽略可复用结果并强制执行 |
@@ -281,6 +284,8 @@ Deals：
 ```
 
 ### 5.5 Keepa 成功响应
+
+以下为未传 `view` 的兼容结构。显式 `view=raw` 时商品路径为 `data.products`，任务信息位于 `meta`；显式 `view=formatted` 时读取 `data.rows` 与 `data.tables`。
 
 ```json
 {

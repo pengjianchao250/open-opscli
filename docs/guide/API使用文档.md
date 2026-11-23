@@ -12,7 +12,7 @@ opscli 可以服务端形态运行：一条 `opscli-mcp` 命令同时提供 **RE
 当前 REST 能力：
 
 - **query 取数全家桶（12 个端点）**：自然语言规划/取数、数据集元数据、语义目录、payload 构造与执行、图表查询；
-- **Keepa 场景（2 个端点）**：场景清单与场景执行；
+- **Keepa 场景（2 个端点）**：场景清单与执行，执行接口支持按需选择完整业务视图；
 - **西柚场景（2 个端点）**：操作目录与执行，共用 MCP 查询、限额和审计；
 - **SellerSprite 场景**：场景/额度、普通异步任务与 Listing Analysis；
 - **认证检查**：当前 AppHub OPS 凭据检查；
@@ -271,33 +271,62 @@ curl -s "$BASE/api/v1/query/metadata?all_fields=true" -H "X-Session-Id: $SESSION
 
 返回 `data.markdown`，可直接作为对接文档使用（不写服务端文件）。
 
-### 6.3 keepa（前缀 `/api/v1`）
+### 6.3 keepa（前缀 `/api/v1`，可选完整业务视图）
 
-#### `GET /keepa/scenarios` — 场景清单（公开，无需业务账号）
+#### `GET /api/v1/keepa/scenarios` — 场景清单（公开，无需业务账号）
 
 返回可执行场景定义，用于探测场景名与参数要求。
 
-#### `POST /keepa/run` — 执行 Keepa 场景
+#### `POST /api/v1/keepa/run` — 执行 Keepa 场景
+
+现有调用不传 `view`（或传 null）时保持原合同，继续读取 `data.data` 格式化主表。需要完整业务字段的客户端在同一接口的 JSON 请求体中增加 `"view":"raw"`，响应使用 `success/data/meta/error` 新信封：`data` 直接承载所选视图，`meta` 承载任务信息。无需更换 URL 或认证方式；不提供新增 v2 路径，也不增加 `data.response`。
 
 | 字段 | 类型 | 必填 | 说明 |
 | ---- | ---- | ---- | ---- |
 | scenario | string | 是 | 场景名（见 scenarios） |
 | params | object | 否 | 场景参数 |
 | site | string | 否 | 站点，默认 `US` |
+| view | string/null | 否 | 不传或 null 保持旧模式；`raw` 完整业务对象，`formatted` 主表及明细，显式选择时返回新信封 |
 | export_format | string | 否 | `xls`（默认）/ `xlsx` / `json` |
-| job_id | string | 否 | 幂等 ID（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`） |
+| job_id | string | 否 | 任务 ID（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`），不保证同 ID 的重复调用免于再次查询或计费 |
 | reserve_tokens | int | 否 | 预留 Token |
 | force | bool | 否 | 忽略额度保护强制执行 |
-| wait | bool | 否 | 等待任务完成（长任务建议 false + 轮询 job 状态） |
+| wait | bool | 否 | 上游额度不足时是否等待补充，默认 false；此接口同步执行并返回结果 |
 
 ```bash
 curl -s -X POST $BASE/api/v1/keepa/run -H "X-Ops-Token: $OPS_TOKEN" \
   -H "X-Session-Id: $SESSION_ID" -H "X-User-Email: $USER_EMAIL" \
   -H "Content-Type: application/json" \
-  -d '{"scenario":"product_lookup","params":{"asin":"B0XXXXXXX"},"site":"US","export_format":"json"}'
+  -d '{"scenario":"product","params":{"asins":["B0DPZWQ66D","B00939I7EK"],"history":false,"aplus":true},"site":"US","export_format":"json","view":"raw"}'
 ```
 
-响应即 Keepa MCP 工具的统一合同，额外附 `quota`（当日额度占用）；受与 MCP 相同的日额度治理，失败自动退回额度。导出文件获取方式与 MCP `keepa export` 一致。
+顶层可选 `quota` 表示 opscli 当日调用额度，复用与 MCP 相同的日额度治理，失败自动退回额度；Keepa 供应商账号余额不对外返回。
+
+- `view=raw`：`data` 为完整 Keepa 业务响应，业务结构与 CLI JSON 导出的 `response` 一致，保留嵌套对象、数组及顶层元数据；移除账号额度与凭据。
+- `view=formatted`：`data` 为 `{"rows": [...], "tables": {"明细表名": [...]}}`，包含格式化主表及导出 formatter 的全部明细表。商品五点在 `tables.product_list_values`，A+ 在 `tables.product_nested_values`。该视图提供金额、时间等派生字段；需要上游全部原始字段与元数据时使用 `raw`。
+
+显式 `view=raw` 时商品内容直接读取 `body.data.products`，其中 `features`、`aPlus`、`images`、`offers`、`variations`、`stats`、`csv` 等以 Keepa 实际返回为准。不传 `view` 的旧模式仍读取 `body.data.data`，不会自动补充原主表拆出的内容。`history=false` 不会被默认值覆盖；上游未提供的字段不会由服务端补造。
+
+```json
+{
+  "success": true,
+  "data": {
+    "products": [{"asin": "B0DPZWQ66D", "features": ["五点原文"], "aPlus": [{"text": "A+ 原文"}]}]
+  },
+  "meta": {
+    "job_id": "example-job",
+    "scenario": "product",
+    "site": "US",
+    "view": "raw",
+    "row_count": 1
+  },
+  "error": null
+}
+```
+
+以上为 `view=raw` 的结构示例。每次仅返回所选视图，不同时返回 raw 与 formatted。`meta.row_count` 是场景主记录数，不是上游 `totalResults`；有警告时在 `meta.warnings` 返回。`export_format` 只影响任务导出文件，不影响返回视图。REST 不上传导出文件，也不返回服务端路径或 `export` 下载信息。显式选择视图时不复用只能还原主表的历史 Dataset 缓存，避免原始字段或明细缺失；旧模式保留原有缓存策略。
+
+raw 合同覆盖全部 Keepa 场景，包括搜索的 `products/asinList`、筛选的 `totalResults/searchInsights`、卖家的 `sellers`、类目的 `categories/categoryParents`、热销的 `bestSellersList`、折扣的 `deals` 和秒杀的 `lightningDeals`，保留各场景的顶层元数据与后续新增业务字段。认证或请求校验失败继续使用统一错误信封 `success=false, data=null, error={code,message}`；没有已完成任务时 `meta` 可省略或为 null。
 
 ---
 

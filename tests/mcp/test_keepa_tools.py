@@ -364,6 +364,64 @@ def test_keepa_run_api_mode_returns_formatted_data_without_export(monkeypatch):
     assert "data_preview" not in result["data"]
     assert "export" not in result["data"]
     assert DummyManager.last_request.upload_export is False
+    assert "response" not in result["data"]
+    assert "meta" not in result
+
+
+def test_keepa_api_mode_does_not_reuse_incomplete_dataset_cache(monkeypatch):
+    """REST 不能把旧版主表缓存当作包含全部嵌套内容的原始响应。"""
+    cache_calls = []
+
+    class CacheRepository:
+        def find_cached_result(self, **kwargs):
+            cache_calls.append(kwargs)
+
+    class ContentManager(DummyManager):
+        async def run(self, request):
+            result = await super().run(request)
+            result.raw_response = {
+                "products": [{"asin": "B0088PUEPK", "features": ["原文"], "aPlus": [{"text": "A+"}]}],
+                "tokensLeft": 100,
+                "api_key": "must-not-leak",
+            }
+            return result
+
+    monkeypatch.setattr("opscli.keepa.services.KeepaApiManager", ContentManager)
+    monkeypatch.setattr(keepa_tools, "_get_auth_pair", lambda *args: (None, None))
+    token = keepa_tools._KEEPA_API_MODE.set(True)
+    view_token = keepa_tools._KEEPA_API_VIEW.set("raw")
+    try:
+        result = _run(keepa_tools._keepa_run_impl(
+            scenario="product", params={"asin": "B0088PUEPK"},
+            cache_repository=CacheRepository(), cache_environment="production",
+        ))
+    finally:
+        keepa_tools._KEEPA_API_VIEW.reset(view_token)
+        keepa_tools._KEEPA_API_MODE.reset(token)
+
+    assert result["success"] is True
+    assert cache_calls == []
+    assert result["data"] == {
+        "products": [{"asin": "B0088PUEPK", "features": ["原文"], "aPlus": [{"text": "A+"}]}],
+    }
+    assert "must-not-leak" not in str(result)
+
+
+def test_keepa_raw_response_is_transient_and_does_not_expand_mcp(monkeypatch):
+    """REST 使用的原始响应不写入 MCP data_preview、导出兜底或内部任务合同。"""
+    class ContentManager(DummyManager):
+        async def run(self, request):
+            result = await super().run(request)
+            result.raw_response = {"products": [{"features": ["raw-content-only"]}]}
+            assert "raw_response" not in result.to_dict()
+            return result
+
+    monkeypatch.setattr("opscli.keepa.services.KeepaApiManager", ContentManager)
+    monkeypatch.setattr(keepa_tools, "_get_auth_pair", lambda *args: (None, None))
+    result = _run(keepa_tools.keepa_run(scenario="product", params={"asin": "B0088PUEPK"}))
+    assert result["success"] is True
+    assert "raw-content-only" not in str(result)
+    assert "response" not in result["data"]
 
 
 def test_keepa_job_status_hides_quota(monkeypatch):
