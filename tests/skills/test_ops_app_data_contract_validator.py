@@ -103,34 +103,34 @@ def _document(product: dict, *, schema_version: str = "1.0") -> dict:
 def _verified_third_party_product(source: str) -> dict:
     """构造通过 1.1 校验的第三方数据产品。"""
     if source == "keepa":
-        records_path = "$.data.data[*]"
+        records_path = "$.data.products[*]"
         record_type = "object"
-        observed_fields = ["title", "currentAmazonPrice", "currentSalesRank"]
+        observed_fields = ["title", "features", "aPlus"]
         fields = {
             "title": {
                 "source_field": "title",
-                "source_path": "$.data.data[*].title",
+                "source_path": "$.data.products[*].title",
                 "result_field": "title",
                 "data_type": "string",
             },
-            "price": {
-                "source_field": "currentAmazonPrice",
-                "source_path": "$.data.data[*].currentAmazonPrice",
-                "result_field": "price",
-                "data_type": "number",
+            "features": {
+                "source_field": "features",
+                "source_path": "$.data.products[*].features",
+                "result_field": "features",
+                "data_type": "array",
             },
-            "bsr": {
-                "source_field": "currentSalesRank",
-                "source_path": "$.data.data[*].currentSalesRank",
-                "result_field": "bsr",
-                "data_type": "integer",
+            "aplus": {
+                "source_field": "aPlus",
+                "source_path": "$.data.products[*].aPlus",
+                "result_field": "aplus",
+                "data_type": "array",
             },
         }
         response_shape = {
             "records_path": records_path,
             "record_type": record_type,
         }
-        required_business_roles = ["title", "price", "bsr"]
+        required_business_roles = ["title", "features", "aplus"]
     else:
         records_path = "$.data.result.rows[*]"
         record_type = "array"
@@ -183,6 +183,7 @@ def _verified_third_party_product(source: str) -> dict:
             "scenario": "product",
             "site": "US",
             "result_format": "json",
+            **({"view": "raw"} if source == "keepa" else {}),
             "response_shape": response_shape,
             "required_business_roles": required_business_roles,
             "fields": fields,
@@ -334,13 +335,44 @@ def test_verified_keepa_contract_requires_schema_1_1() -> None:
 
 
 def test_verified_keepa_contract_passes_schema_1_1() -> None:
-    """Keepa 真实 data.data 对象结构与精确字段映射应通过。"""
+    """Keepa raw 商品对象结构与精确字段映射应通过。"""
     validator = _load_validator()
 
     assert validator.validate_document(
         _document(_verified_third_party_product("keepa"), schema_version="1.1"),
         mode="contract",
     ) == []
+
+
+def test_keepa_contract_requires_raw_view_and_product_records_path() -> None:
+    """AppHub 不得继续用旧主表合同消费默认 raw 响应。"""
+    validator = _load_validator()
+    product = _verified_third_party_product("keepa")
+    product["technical_contract"].pop("view")
+    product["technical_contract"]["response_shape"]["records_path"] = "$.data.data[*]"
+    product["verification"]["shape_evidence"]["records_path"] = "$.data.data[*]"
+
+    errors = validator.validate_document(
+        _document(product, schema_version="1.1"),
+        mode="contract",
+    )
+
+    assert any("Keepa AppHub 合同必须选择 raw 视图" in error for error in errors)
+    assert any("Keepa 商品记录路径必须为 $.data.products[*]" in error for error in errors)
+
+
+def test_keepa_product_field_path_must_follow_raw_records_path() -> None:
+    """记录路径已更新时也不能保留旧主表字段路径。"""
+    validator = _load_validator()
+    product = _verified_third_party_product("keepa")
+    product["technical_contract"]["fields"]["title"]["source_path"] = "$.data.data[*].title"
+
+    errors = validator.validate_document(
+        _document(product, schema_version="1.1"),
+        mode="contract",
+    )
+
+    assert any("Keepa 商品字段路径必须位于 $.data.products[*]" in error for error in errors)
 
 
 def test_verified_seller_sprite_columns_rows_contract_passes_schema_1_1() -> None:

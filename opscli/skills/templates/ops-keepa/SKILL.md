@@ -30,7 +30,7 @@ description: Use when the user asks to query or export Keepa data through the pu
 ### 请求合同
 
 - 调用 `POST /api/v1/keepa/run`，地址由 `OPSCLI_MCP_REST_API_BASE_URL` 与固定路径拼接，不在项目中硬编码环境域名。
-- 页面数据优先发送 `scenario`、`site`、`params`、`export_format="json"`、`wait=true`。可选的 `job_id`、`force`、`reserve_tokens` 只有在正式 REST 合同需要时才传入。
+- AppHub 页面请求固定发送顶层 `view="raw"`、`export_format="json"`，并发送当前业务的 `scenario`、`site`、`params`；商品场景的 `params` 在未显式指定时默认补 `aplus=true`。这些内部选项由后端构造，不要求页面用户填写。`wait`、`job_id`、`force`、`reserve_tokens` 仅在正式 REST 合同和业务需要时传入。
 - `params` 必须是当前场景合同中的业务对象。页面字段必须先映射到场景参数，不能把页面表单对象或 `marketplace` 等未声明字段直接放到 REST 顶层。
 - 不得向请求体加入 `session_id`、`jwt`、`output_dir`、Cookie、API Key 或本地路径等内部字段。
 
@@ -40,7 +40,8 @@ description: Use when the user asks to query or export Keepa data through the pu
 - “查询价格历史”才在 `product` 场景中显式加入 `history`、`stats`、`days` 等已验证参数；不能用页面上的“时间范围”字段替代 Keepa 场景参数。
 - “关键词搜索商品”映射为 `product-search` 和 `params.keyword`/`params.term`；“从 ASIN 找竞品”不能自动伪装成 `product` 查询，需按竞品发现流程澄清或转交相应 Skill。
 - HTTP 状态、响应 `success` 和 `error.code` 必须同时检查；HTTP 200 且 `success=false` 仍为失败。
-- 同步成功业务数据读取 `data.data`；AppHub JSON 数据不读取 CLI/MCP 的 `export.url`，也不把 `data_preview` 当作完整结果。
+- `view="raw"` 的同步成功业务对象读取 `body.data`，任务信息读取 `body.meta`；商品场景的记录路径为 `body.data.products`。其他场景按已验证的上游结构读取，不能统一回退到旧主表 `body.data.data`。原始业务对象应完整保留，页面字段投影单独生成；AppHub JSON 数据不读取 CLI/MCP 的 `export.url`，也不把 `data_preview` 当作完整结果。
+- `view="raw"` 保留 Keepa 已返回的业务字段，但不自动请求所有可选内容。A+ 由商品场景默认请求；历史和 Offer 等参数须由具体数据产品确定取数范围。原始 Keepa 数值不能当作 `currentAmazonPrice` 等格式化派生字段直接使用。
 - 场景、站点或参数无法从正式合同确认时，停止生成该数据产品并标记 `blocked`，不得凭相似字段或页面字段猜测。
 
 本节为追加式 AppHub 适配规则，不改变本文件既有 CLI、MCP、导出和额度处理逻辑。

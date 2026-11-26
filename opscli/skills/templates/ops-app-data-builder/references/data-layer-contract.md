@@ -270,7 +270,7 @@ Keepa 和 SellerSprite 成功返回的 JSON 原始业务数据可以写入 `thir
 
 `request_hash` 只包含影响业务结果的规范化字段：
 
-- Keepa：`scenario + site + params`。
+- Keepa：实际发送的 `scenario + site + params + view`，以及快照合同版本；`params` 包含商品场景默认补齐的 `aplus=true`。
 - SellerSprite 普通任务：`scenario + site + period + page_size + params`。
 - SellerSprite Listing Analysis：`asin + station + site`。
 
@@ -328,7 +328,8 @@ OPS 路由必须通过 FastAPI `Depends(get_query_gateway)` 获取 `QueryGateway
 
 - 页面运行时只调用 `POST /api/v1/keepa/run`。
 - 场景列表只用于开发期验证或新增场景确认。
-- 正式商品结果按 `$.data.data[*]` 对象记录验证；标题、当前价、BSR 等页面字段必须绑定已观察到的精确字段名，例如 `title`、`currentAmazonPrice`、`currentSalesRank`。
+- AppHub 请求默认传顶层 `view="raw"`、`export_format="json"`，商品场景默认补 `params.aplus=true`；正式商品结果按 `$.data.products[*]` 对象记录验证，任务信息从 `$.meta` 读取。其他场景按各自上游结构验证。标题等页面字段绑定在线观察到的原始字段；`currentAmazonPrice` 等旧格式化派生字段须另定转换口径。
+- 成功后完整保存脱敏的 `body.data` 业务对象，页面投影另存或另算；嵌套对象、数组、空值和未投影的业务字段不得因 Schema 或序列化被裁掉。旧主表快照不能复用为 raw 结果。
 - 同时检查 HTTP 状态和响应 `success`；HTTP 200 且 `success=false` 仍是失败。
 - HTTP 和业务状态成功后，先按 `response_shape` 提取并投影记录，再校验 `required_business_roles`；只有投影校验通过才允许短事务写入快照。
 - 路径或字段漂移时使用 `degraded_preserve_snapshot`，不得清空或覆盖最后有效快照。

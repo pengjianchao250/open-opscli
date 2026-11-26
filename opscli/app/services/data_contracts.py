@@ -837,6 +837,24 @@ def _validate_third_party_technical_contract(
             f"{contract_location}.result_format",
             "第三方合同必须使用 json 结果",
         )
+    if source == "keepa":
+        if technical_contract.get("view") != "raw":
+            _add_error(
+                errors,
+                f"{contract_location}.view",
+                "Keepa AppHub 合同必须选择 raw 视图",
+            )
+        response_shape = technical_contract.get("response_shape")
+        if (
+            technical_contract.get("scenario") == "product"
+            and isinstance(response_shape, dict)
+            and response_shape.get("records_path") != "$.data.products[*]"
+        ):
+            _add_error(
+                errors,
+                f"{contract_location}.response_shape.records_path",
+                "Keepa 商品记录路径必须为 $.data.products[*]",
+            )
 
     observed_fields = _validate_third_party_shape(
         product,
@@ -889,6 +907,18 @@ def _validate_third_party_technical_contract(
                     f"{field_location}.{key}",
                     "必须提供精确第三方字段映射",
                 )
+        source_path = field_contract.get("source_path")
+        if (
+            source == "keepa"
+            and technical_contract.get("scenario") == "product"
+            and _is_non_empty_text(source_path)
+            and not str(source_path).startswith("$.data.products[*].")
+        ):
+            _add_error(
+                errors,
+                f"{field_location}.source_path",
+                "Keepa 商品字段路径必须位于 $.data.products[*]",
+            )
         if field_contract.get("data_type") not in ALLOWED_FIELD_TYPES:
             _add_error(
                 errors,

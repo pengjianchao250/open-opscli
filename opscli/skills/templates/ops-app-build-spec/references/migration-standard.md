@@ -28,9 +28,21 @@
 2. 识别启动证据并建立最小适配层；只有证据明确时才调用普通 AppHub create，创建请求不发送 `origin_type`、`migration_id`，迁移创建也不猜测或强制声明 SQLite；
 3. 使用 AppHub 返回的真实 `app_id` 生成或同步 `app.yaml`；适配状态为 `ready` 后才调用 Git init，建立目标项目自己的 `.git` 和远端绑定。
 
+`migrate start` 必须显式传入 `--persistent-data-isolation Y|N`；选择保存在迁移状态，`status` 回显，`resume` 沿用，不重新采用命令默认值。旧状态缺少此字段时按原有 N 兼容。登记前改选使用 `migrate select-isolation`；创建请求已发出、已有 binding 或 app_id 时不能在原目录改值。已登记后的改选用当前项目源码建立独立候选应用，详见 [隔离改选与项目处理指引](isolation-reselection.md)。平台策略标记本身不改变旧项目的实际业务数据读写。
+
+按用户隔离的迁移状态在 `start/status/verify/resume` 的 JSON 中返回 `user_isolation_guidance`。该字段只根据迁移目标目录、启动与适配清单生成通用的待办、检测到的数据位置、未通过的检查和原目录恢复命令，不读取业务数据内容，也不自动证明跨用户隔离。Codex 应据此继续盘点并改造目标副本；状态为 `manual_required` 时先修复清单中的问题，不能把“人工补齐”直接交给不熟悉源码的创建人。普通新建流程与按站点隔离迁移不返回该字段。
+
+迁移状态另返回 `follow_up`，按当前证据列出创建人可以回复 Codex 的操作。`delivery_ready=false` 时仅提示继续完成迁移；技术门禁就绪而验证缺失、失败或源码指纹过期时可提示本地启动和继续验证；三项合同、`release_ready` 与当前源码指纹都有效时才提示推送。该提示适用于 Y/N 两种迁移，不进入普通新建流程。按用户隔离的真实跨用户验收、旧数据归属及线上数据准备仍需 Codex 在推送前核对，不能由 `follow_up` 或技术验证清单自动证明。
+
+按用户隔离的旧数据归属只提供“仅创建人继承”和“全部不继承”两项，由 `status.legacy_data_choices` 返回。选择后执行 `opscli app migrate select-legacy-data --target <target> --disposition creator_only|none --json` 记录决定；命令不复制或公开旧数据。尚未决定时 `follow_up.stage=needs_legacy_decision`，push 门禁阻断；已决定后仍需按项目真实数据结构完成隔离改造和验证。按站点隔离迁移不询问该问题，普通新建项目没有旧数据归属步骤。
+
+迁移服务在目标副本生成中文 `MIGRATION_ASSESSMENT.md` 并通过 `assessment_path` 返回路径。同名源文件已存在时生成带迁移 ID 的独立文件；用户修改后不自动覆盖。Codex 的项目级补充和其他迁移说明也必须使用中文，不能另建英文 `migration-notes.md` 替代。
+
 `origin_type` 和 `migration_id` 是本地编排元数据，只保存在 `.opscli/project.json` 与 `.opscli/migration/<migration-id>/migration.json`，不得加入 AppHub 服务端合同。迁移状态由 `.opscli/migration/current.json` 指向当前任务，至少包括 `migration.json`、`copy-manifest.json`、`startup-manifest.json` 和 `adaptation-manifest.json`。
 
 复制清单只描述来自源项目的文件；适配清单单独记录 `.gitignore`、`scripts/start_app.py`、`app.yaml` 等受管、生成或修改文件。适配层的确定性修改不得导致 `copy_verified=false`，但其他复制文件的缺失或漂移必须阻断交付。迁移实现不能改变普通新建项目行为。
+
+首次复制仍校验所有文件一致性。此后 `migrate verify` 的 `source_unchanged` 检查源码与文档等非本地运行数据；源目录中 `.env`、数据库及 `data/` 等已复制文件的变化列入 `source_runtime_changed`，不自动同步，也不因旧站继续写入而阻断候选交付。新增运行数据不在首次复制清单内，仍需项目级盘点与最终同步。
 
 ## 启动脚本
 
@@ -84,6 +96,7 @@ Vinext/Next 类项目还必须检查生产构建清单。`dist/server/**/__vite_
 - 校验：`opscli app migrate verify --target <target> --json`
 - 重扫启动：`opscli app migrate scan-startup --target <target> --json`
 - 恢复：`opscli app migrate resume --target <target> --json`
+- 创建请求发出前改选：`opscli app migrate select-isolation --target <target> --persistent-data-isolation <Y|N> --json`
 - 创建结果不明后的人工重试：用户新的明确指令下，核对原登记结果，再使用 `opscli app migrate resume --target <target> --retry-create --json`；不得自动加参数或换目录重新创建。
 - 一次性转换旧的模板重构状态：`opscli app migrate convert-legacy --target <target> --json`
 

@@ -34,7 +34,7 @@ def test_ops_app_build_spec_has_consistent_metadata() -> None:
 
     assert "name: ops-app-build-spec" in skill.split("---", 2)[1]
     assert 'display_name: "Ops App Build"' in openai
-    assert version == {"name": "ops-app-build-spec", "version": "v0.0.32"}
+    assert version == {"name": "ops-app-build-spec", "version": "v0.0.47"}
     assert not (SKILL_DIR / "references" / "backend-standard.md").exists()
 
 
@@ -172,7 +172,25 @@ def test_ops_app_build_spec_clones_detaches_and_recognizes_template() -> None:
     assert skill.index('opscli app init "<project-directory>" --json') < skill.index(
         "开发前读取目标项目的"
     )
-    assert "必须取得明确的 Y/N 答案，不能代选" in skill
+    assert "创建前询问创建人" in skill
+
+
+def test_ops_app_build_spec_asks_with_plain_labels_and_maps_to_y_n() -> None:
+    skill = _read("SKILL.md")
+
+    assert "创建前询问创建人" in skill
+    assert "问题：看板「{站点名}」的持久化业务数据采用哪种保存方式？" in skill
+    assert "按用户隔离：业务记录、快照和加工结果按访问者分别保存和读取。" in skill
+    assert (
+        "按站点隔离：有当前站点访问权限的成员共享这些数据，"
+        "可能看到创建人基于自身 OPS 权限保存的结果；个人输入和查询历史等仍私有。【推荐】"
+    ) in skill
+    assert "用户可见的问题和选项不显示 Y/N" in skill
+    assert "按用户隔离映射为 Y，按站点隔离映射为 N" in skill
+    assert "点击“跳过”时视为选择 N" in skill
+    assert "不因“跳过”额外提示默认策略" in skill
+    assert "   > Y｜" not in skill
+    assert "   > N｜" not in skill
 
 
 def test_ops_app_build_spec_requires_git_environment_gate() -> None:
@@ -516,6 +534,46 @@ def test_failed_app_creation_requires_new_user_instruction_for_retry() -> None:
     assert "不得自动加参数或换目录重新创建" in migration
 
 
+def test_migration_isolation_question_separates_risk_from_followup() -> None:
+    skill = _read("SKILL.md")
+    migration = skill.split("### 源码复制迁移门禁", 1)[1].split("### AppHub 真实取数交付门禁", 1)[0]
+    risk_line = next(
+        line for line in migration.splitlines()
+        if "其他人员访问站点时，依赖这些数据的页面可能空白或报错" in line
+    )
+    assert "按用户隔离" in risk_line
+    assert "（风险提醒：" in risk_line
+    assert "原项目的业务 JSON 和快照" in risk_line
+    assert "后续需站点创建人在Codex中结合项目实际需求，持续完善优化相关功能" in risk_line
+    assert risk_line.rstrip().endswith("。）")
+    assert "处理措施" not in risk_line
+    assert "有当前站点访问权限的成员共享站点明确设为共享的业务记录" in migration
+    assert "导入 JSON 中的数据" in migration
+    assert "创建人按自身 OPS 权限保存的快照和加工结果" in migration
+    assert "按用户隔离时确认每位成员的数据来源和无数据页面" in migration
+    assert "按站点隔离时核对实际共享范围及个人数据" in migration
+    assert "读取返回的 `user_isolation_guidance`" in migration
+    assert "`manual_required` 或 `delivery_ready=false` 不是自动结束本轮迁移的理由" in migration
+    assert "普通新建流程与按站点隔离迁移不返回该字段" in _read("references/migration-standard.md")
+    assert "--persistent-data-isolation \"<Y|N>\"" in skill
+
+
+def test_reselection_guidance_uses_current_source_and_existing_delivery() -> None:
+    skill = _read("SKILL.md")
+    guidance = _read("references/isolation-reselection.md")
+    assert "references/isolation-reselection.md" in skill
+    for required in (
+        "opscli app migrate select-isolation",
+        "opscli app abandon-create",
+        "当前项目实际源码",
+        "创建结果不明",
+        "候选站点",
+        "不新增独立的改选验收门禁",
+        "source_runtime_changed",
+    ):
+        assert required in guidance
+
+
 def test_ops_app_build_spec_backend_template_is_project_entry() -> None:
     """迁移用后端模板只保留项目合同和特化入口。"""
     agents = _read("assets/backend/AGENTS.md")
@@ -561,7 +619,7 @@ def test_ops_app_build_spec_is_declared_and_installable(tmp_path: Path) -> None:
 
     manager = SkillsManager(registry_path=tmp_path / "registry.json")
     templates = {item["name"]: item for item in manager.list_templates()}
-    assert templates["ops-app-build-spec"]["version"] == "v0.0.32"
+    assert templates["ops-app-build-spec"]["version"] == "v0.0.47"
 
     result = manager.install("ops-app-build-spec", skills_dir=str(tmp_path / "skills"))
     installed = Path(result.to_dict()["installed_paths"][0]["path"])
@@ -586,6 +644,29 @@ def test_ops_app_build_spec_is_declared_and_installable(tmp_path: Path) -> None:
         assert (installed / relative_path).exists(), relative_path
 
     assert not (installed / "references" / "backend-standard.md").exists()
+
+
+def test_migration_follow_up_uses_chinese_assessment_and_reply_actions() -> None:
+    skill = _read("SKILL.md")
+    migration = _read("references/migration-standard.md")
+    assert "迁移评估记录使用中文" in skill
+    assert "follow_up" in skill
+    assert "继续完成当前迁移项目" in skill
+    assert "继续验证当前迁移项目" in skill
+    assert "启动当前项目" in skill
+    assert "推送当前项目" in skill
+    assert "dev-status" in skill
+    assert "release_ready" in migration
+    assert "源码指纹" in migration
+    assert "普通新建流程" in migration
+    assert "MIGRATION_ASSESSMENT.md" in skill
+    assert "migration-notes.md" in skill
+    assert "legacy_data_choices" in skill
+    assert "select-legacy-data" in skill
+    assert "仅创建人继承" in skill
+    assert "全部不继承" in skill
+    assert "回复 `启动当前项目`" in skill
+    assert "回复 `推送当前项目`" in skill
 
 
 def test_ops_app_build_spec_bundled_opscli_docs_match_repo_docs() -> None:

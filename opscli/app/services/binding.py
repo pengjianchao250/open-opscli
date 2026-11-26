@@ -76,7 +76,10 @@ class BindingStore:
         digest = hashlib.sha256(json.dumps(
             payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
-        state = {"key": str(uuid4()), "request_hash": digest, "scope": scope, "completed": False}
+        state = {
+            "key": str(uuid4()), "request_hash": digest, "scope": scope,
+            "slug": payload.get("name"), "completed": False,
+        }
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             # 排他创建防止两个进程为同一目录发送不同键；部分写入会拒绝重试。
@@ -112,3 +115,23 @@ class BindingStore:
             {**state, "completed": True, "app_id": app_id}, ensure_ascii=False, indent=2,
         ) + "\n", encoding="utf-8")
         temporary.replace(target)
+
+    def abandon_creation(self, root: Path, *, scope: str, slug: str) -> Path:
+        """归档经平台核对未登记的创建意图，供改选后重新创建。"""
+        target = root / ".opscli" / "creation.json"
+        if not target.is_file():
+            raise AppProjectError("APP-CREATE-NO-PENDING", "当前目录没有待核对的创建记录。")
+        try:
+            state = json.loads(target.read_text(encoding="utf-8"))
+            UUID(state["key"])
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise AppProjectError("APP-CREATE-INVALID", "创建记录损坏，请核对原应用 ID 后显式恢复。") from exc
+        if not isinstance(state, dict) or state.get("scope") != scope or state.get("slug", slug) != slug:
+            raise AppProjectError("APP-CREATE-CONFLICT", "待核对创建记录与当前账号、环境或应用名称不一致。")
+        if state.get("completed") is not False:
+            raise AppProjectError("APP-CREATE-NO-PENDING", "应用已完成登记，不能放弃创建记录。")
+        archive = target.with_name(f"creation-abandoned-{state['key']}.json")
+        if archive.exists():
+            raise AppProjectError("APP-CREATE-INVALID", "同一创建记录的归档已经存在。")
+        target.replace(archive)
+        return archive

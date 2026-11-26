@@ -103,6 +103,32 @@ class AppManager:
         """兼容旧 SDK 方法名。"""
         return self.create_app(site_name, path=path)
 
+    def abandon_creation(
+        self,
+        app_name: str,
+        *,
+        path: str | Path,
+        confirmed_not_created: bool,
+    ) -> dict:
+        """平台确认未登记后归档本地意图，不发送新的创建请求。"""
+        if not confirmed_not_created:
+            raise AppProjectError(
+                "APP-CREATE-NOT-CONFIRMED",
+                "尚未确认 AppHub 未创建应用，不能放弃待核对记录。",
+            )
+        root = self.binding_store.prepare_root(path)
+        if self.binding_store.is_bound(root):
+            raise AppProjectError("APP-ALREADY-BOUND", "目录已绑定应用，不能放弃创建记录。")
+        scope = self.client.creation_scope()
+        slug = slugify_site_name(app_name)
+        archive = self.binding_store.abandon_creation(root, scope=scope, slug=slug)
+        self.creation_guard.release(scope, slug, root)
+        return {
+            "path": str(root),
+            "archive_path": str(archive),
+            "message": "未完成创建意图已归档；可在原目录按新选择创建。",
+        }
+
     def bind_app(self, path: str | Path, *, app_id: str) -> dict:
         """只保存明确指定的 AppHub 应用绑定，不初始化 Git 或推送源码。"""
         root = self.binding_store.prepare_root(path)
@@ -322,6 +348,18 @@ class AppManager:
                     "adaptation_status": adaptation.get("status"),
                     "delivery_ready": bool(state.get("delivery_ready")),
                 },
+            )
+        if (
+            state.get("persistent_data_isolation") == "Y"
+            and state.get("legacy_data_disposition", "pending") == "pending"
+        ):
+            raise AppProjectError(
+                "APP-MIGRATION-LEGACY-DATA",
+                "按用户隔离迁移尚未确认旧数据归属。",
+                fix_hint=(
+                    "先选择仅创建人继承或全部不继承，"
+                    "再完成项目级数据隔离与验证。"
+                ),
             )
         frontend_build = inspect_migration_frontend_build(root)
         if not frontend_build["ready"]:

@@ -44,6 +44,8 @@
 
 创建请求发送前将本地操作 UUID、请求摘要和账号/环境摘要保存到 `.opscli/creation.json`，并按环境、账号和 slug 在本机配置目录建立跨目录保护；该 UUID 不作为 AppHub `Idempotency-Key`。502、超时或其他结果不明的失败后保留保护，默认重复运行 `create` 或迁移恢复也不会重发 POST。先核对 `request_id` 和 AppHub 中的应用；只有用户新的明确重试指令才在原目录使用 `--retry-create` 放行一次，人工重试也可能产生另一个 `app_id`。迁移项目使用 `opscli app migrate resume --target <project> --retry-create`，不得换目录重新 `migrate start`。`.opscli/` 中的记录与 binding 一起受忽略规则保护，不进入源码。
 
+结果不明时如需改选，必须先取得平台明确的未登记结论；只有“应用列表未查到”不足以证明未登记。此时在原目录使用 `opscli app abandon-create <name> --path <project> --confirmed-not-created --json` 归档本地创建意图并释放创建保护，再重新选择。已有应用时恢复绑定后从当前源码创建独立候选站点，不在原应用上修改只读隔离标记。
+
 首次绑定目标 `origin` 前必须取得 `GET /api/v1/apps/{app_id}/git-bind-preflight` 的 `{"repository_empty": true}` 成功证据；远端非空由平台返回 409。正常后续 push 不重复执行空仓库预检。Git 凭据探测成功时直接复用；明确属于认证失败时由 `app init` 或 `app push` 自动首次签发或轮换，网络、仓库状态和历史冲突等非认证错误不得触发凭据刷新。
 
 `opscli app push "<project-directory>" --message "<summary>" --wait --json` 会整体暂存、提交并普通推送 `HEAD:master`，然后按本次完整 SHA 等待自动发布；不执行强制推送。`--message` 必填，用于存在修改时创建 commit。

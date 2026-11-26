@@ -67,9 +67,38 @@ def _emit(payload: dict, *, json_output: bool) -> None:
             "startup_status", "target_root", "source_root", "copy_manifest",
             "startup_manifest", "adaptation_status", "adaptation_manifest", "delivery_ready",
             "passed", "state_path", "target_reason", "target_notice",
+            "persistent_data_isolation",
+            "archive_path",
+            "assessment_path", "assessment_needs_update", "legacy_data_disposition",
         ):
             if data.get(key) is not None:
                 typer.echo(f"{key}: {data[key]}")
+        guidance = data.get("user_isolation_guidance") if str(payload.get("command", "")).startswith("app migrate ") else None
+        if isinstance(guidance, dict):
+            typer.echo(guidance.get("summary") or "")
+            if guidance.get("data_locations"):
+                typer.echo("检测到的本地数据目录：" + "、".join(guidance["data_locations"]))
+            if guidance.get("public_snapshot_locations"):
+                typer.echo("检测到的公开快照目录：" + "、".join(guidance["public_snapshot_locations"]))
+            for index, step in enumerate(guidance.get("next_steps") or [], 1):
+                typer.echo(f"{index}. {step['action']}")
+            if any(step.get("code") == "startup" for step in guidance.get("next_steps") or []):
+                typer.echo(f"启动方式重扫：{guidance['scan_startup_command']}")
+            if guidance.get("resume_command"):
+                typer.echo(f"适配完成后继续：{guidance['resume_command']}")
+            if guidance.get("verify_command"):
+                typer.echo(f"随后校验：{guidance['verify_command']}")
+        follow_up = data.get("follow_up") if str(payload.get("command", "")).startswith("app migrate ") else None
+        choices = data.get("legacy_data_choices") if str(payload.get("command", "")).startswith("app migrate ") else None
+        if isinstance(choices, list):
+            typer.echo(data.get("legacy_data_question") or "旧数据归属待确认：")
+            for item in choices:
+                if isinstance(item, dict):
+                    typer.echo(f"- {item.get('label') or ''}：{item.get('description') or ''}")
+        if isinstance(follow_up, dict):
+            for action in follow_up.get("actions") or []:
+                if isinstance(action, dict) and action.get("reply"):
+                    typer.echo(f"可回复 `{action['reply']}`：{action.get('description') or ''}")
         return
     error = payload.get("error") or {}
     typer.echo(f"错误 [{error.get('code', 'UNKNOWN')}]: {error.get('message', '未知错误')}", err=True)
@@ -153,6 +182,7 @@ def migrate_start(
     target_root: Path | None = typer.Option(None, "--target-root", help="迁移后的目标项目根目录"),
     app_name: str | None = typer.Option(None, "--app-name", help="AppHub 应用名称；省略时使用源目录名"),
     migration_id: str | None = typer.Option(None, "--migration-id", help="可选迁移任务 ID"),
+    persistent_data_isolation: str = typer.Option(..., "--persistent-data-isolation", help="持久化业务数据隔离选择：Y=按用户，N=按站点"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ) -> None:
     """复制源码并自动完成 AppHub 创建与 Git 初始化。"""
@@ -163,6 +193,7 @@ def migrate_start(
             target_root,
             app_name=app_name,
             migration_id=migration_id,
+            persistent_data_isolation=persistent_data_isolation,
         ),
         json_output=json_output,
     )
@@ -194,6 +225,42 @@ def migrate_resume(
         "app migrate resume",
         lambda service: service.resume(
             target, migration_id=migration_id, retry_create=retry_create,
+        ),
+        json_output=json_output,
+    )
+
+
+@migrate_app.command("select-isolation")
+def migrate_select_isolation(
+    target: Path = typer.Option(Path("."), "--target", help="尚未登记的迁移目标项目目录"),
+    migration_id: str | None = typer.Option(None, "--migration-id", help="迁移任务 ID"),
+    persistent_data_isolation: str = typer.Option(..., "--persistent-data-isolation", help="新选择：Y=按用户，N=按站点"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+) -> None:
+    """在 AppHub 创建请求发出前更新迁移项目的隔离选择。"""
+    _run_migration(
+        "app migrate select-isolation",
+        lambda service: service.select_isolation(
+            target,
+            persistent_data_isolation=persistent_data_isolation,
+            migration_id=migration_id,
+        ),
+        json_output=json_output,
+    )
+
+
+@migrate_app.command("select-legacy-data")
+def migrate_select_legacy_data(
+    target: Path = typer.Option(Path("."), "--target", help="按用户隔离的迁移目标项目目录"),
+    disposition: str = typer.Option(..., "--disposition", help="旧数据归属：creator_only=仅创建人继承，none=全部不继承"),
+    migration_id: str | None = typer.Option(None, "--migration-id", help="迁移任务 ID"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+) -> None:
+    """记录按用户隔离迁移的旧数据归属决定。"""
+    _run_migration(
+        "app migrate select-legacy-data",
+        lambda service: service.select_legacy_data(
+            target, disposition=disposition, migration_id=migration_id,
         ),
         json_output=json_output,
     )
@@ -255,6 +322,25 @@ def create_app(
         lambda manager: manager.create_app(
             app_name, path=path, persistent_data_isolation=persistent_data_isolation,
             retry_create=retry_create,
+        ),
+        json_output=json_output,
+    )
+
+
+@app.command("abandon-create")
+def abandon_create(
+    app_name: str = typer.Argument(..., help="待核对创建请求的应用名称"),
+    path: Path = typer.Option(Path("."), "--path", help="原创建请求所在目录"),
+    confirmed_not_created: bool = typer.Option(False, "--confirmed-not-created", help="已核对 AppHub 确认未创建应用"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+) -> None:
+    """确认平台未登记后归档本地未完成的创建意图。"""
+    if not confirmed_not_created:
+        raise typer.BadParameter("必须先核对 AppHub 未创建应用，再传入 --confirmed-not-created。")
+    _run(
+        "app abandon-create",
+        lambda manager: manager.abandon_creation(
+            app_name, path=path, confirmed_not_created=confirmed_not_created,
         ),
         json_output=json_output,
     )

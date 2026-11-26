@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 
 import yaml
-
 from opscli.skills.manager import SkillsManager
 from opscli.skills.packaging import selected_skill_names, validate_release_manifest
 
@@ -344,9 +343,11 @@ def test_ops_app_data_builder_requires_exact_third_party_projection_contracts():
         "data_type",
         "validate_before_snapshot",
         "degraded_preserve_snapshot",
-        "$.data.data[*]",
+        "$.data.products[*]",
+        'view="raw"',
+        "params.aplus=true",
         "currentAmazonPrice",
-        "currentSalesRank",
+        "完整 `body.data`",
         "columns + rows",
         "不生成猜测的生产字段投影器",
         "APPHUB_SCENARIO_CONTRACTS.json",
