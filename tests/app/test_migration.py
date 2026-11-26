@@ -12,6 +12,7 @@ from opscli.app.domain.models import slugify_site_name
 from opscli.app.services.creation_guard import CreationGuard
 from opscli.app.services.manager import AppManager
 from opscli.app.services.migration import MigrationService
+from opscli.app.services.migration_contract import migration_release_fingerprint
 
 
 class FakeAppManager:
@@ -108,6 +109,56 @@ def test_failed_registration_never_reposts_without_explicit_resume(tmp_path: Pat
     result = service.resume(target, retry_create=True)
     assert result["app_id"] == "Ab123"
     assert client.posts == 2
+
+
+def test_confirmed_uncreated_migration_can_reselect_before_resume(tmp_path: Path) -> None:
+    class FakeClient:
+        api_base_url = "https://apphub.example/api/v1"
+
+        def __init__(self) -> None:
+            self.posts: list[dict] = []
+
+        def creation_scope(self) -> str:
+            return "owner-and-environment"
+
+        def create_app(self, payload: dict) -> dict:
+            self.posts.append(payload)
+            if len(self.posts) == 1:
+                raise AppHubHttpError("HTTP-502", "资源准备失败", request_id="req-502")
+            return {
+                "app_id": "Ab123",
+                "slug": payload["name"],
+                "title": payload["title"],
+                "repo_url": "https://gitea.example/apps/Ab123.git",
+                "persistent_data_isolation": payload["persistent_data_isolation"],
+            }
+
+        def close(self) -> None:
+            return None
+
+    client = FakeClient()
+    manager = AppManager(
+        client=client, creation_guard=CreationGuard(tmp_path / "guard"),
+    )
+
+    def init_without_remote(path: Path) -> dict:
+        (path / ".git").mkdir(exist_ok=True)
+        return {"git_created": True}
+
+    manager.init_git = init_without_remote
+    service = MigrationService(app_manager=manager)
+    service.verify = lambda root, *, migration_id: service.status(root, migration_id=migration_id)
+    source = _source(tmp_path)
+    target = tmp_path / "target"
+    with pytest.raises(AppHubHttpError):
+        service.start(source, target, app_name="迁移应用", migration_id="migration-retry-choice")
+    assert [payload["persistent_data_isolation"] for payload in client.posts] == ["N"]
+
+    manager.abandon_creation("迁移应用", path=target, confirmed_not_created=True)
+    service.select_isolation(target, persistent_data_isolation="Y")
+    result = service.resume(target)
+    assert result["persistent_data_isolation"] == "Y"
+    assert [payload["persistent_data_isolation"] for payload in client.posts] == ["N", "Y"]
 
 
 def _source(root: Path, *, runnable: bool = True) -> Path:
@@ -247,6 +298,352 @@ def test_start_copies_source_and_runs_create_and_init(tmp_path: Path) -> None:
     assert project["migration_id"] == "migration-demo"
     assert (target / ".opscli" / "migration" / "migration-demo" / "adaptation-manifest.json").is_file()
     assert "app_id: \"Ab123\"" in (target / "app.yaml").read_text(encoding="utf-8")
+
+
+def test_current_app_source_creates_independent_candidate_with_new_identity(tmp_path: Path) -> None:
+    class CandidateClient:
+        api_base_url = "https://apphub.example/api/v1"
+
+        def creation_scope(self) -> str:
+            return "owner-and-environment"
+
+        def create_app(self, payload: dict) -> dict:
+            return {
+                "app_id": "New12",
+                "slug": payload["name"],
+                "title": payload["title"],
+                "repo_url": "https://gitea.example/apps/New12.git",
+                "persistent_data_isolation": payload["persistent_data_isolation"],
+            }
+
+        def close(self) -> None:
+            return None
+
+    source = _source(tmp_path)
+    source_manifest = source / "app.yaml"
+    source_manifest.write_text(
+        'apiVersion: apps.aukeys/v1\napp_id: "Old12"\ntitle: "当前站点"\n',
+        encoding="utf-8",
+    )
+    (source / "business.py").write_text("CURRENT_FEATURE = True\n", encoding="utf-8")
+    manager = AppManager(
+        client=CandidateClient(), creation_guard=CreationGuard(tmp_path / "guard"),
+    )
+
+    def init_without_remote(path: Path) -> dict:
+        (path / ".git").mkdir(exist_ok=True)
+        return {"git_created": True}
+
+    manager.init_git = init_without_remote
+    service = MigrationService(app_manager=manager)
+    service.verify = lambda root, *, migration_id: service.status(root, migration_id=migration_id)
+
+    candidate = tmp_path / "candidate"
+    result = service.start(
+        source, candidate, app_name="当前站点候选", migration_id="candidate-copy",
+        persistent_data_isolation="Y",
+    )
+    assert result["app_id"] == "New12"
+    assert result["persistent_data_isolation"] == "Y"
+    assert (candidate / "business.py").read_text(encoding="utf-8") == "CURRENT_FEATURE = True\n"
+    assert "New12" in (candidate / "app.yaml").read_text(encoding="utf-8")
+    assert "Old12" in source_manifest.read_text(encoding="utf-8")
+    assert not (candidate / ".opscli" / "app.json").read_text(encoding="utf-8") == "old"
+    assert (source / ".opscli" / "app.json").read_text(encoding="utf-8") == "old"
+
+
+def test_migration_choice_survives_resume_before_registration(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    manager = FakeAppManager()
+    service = MigrationService(app_manager=manager)
+    original_create = manager.create_app
+
+    def interrupted_create(*args, **kwargs):
+        raise AppProjectError("APP-TEST-INTERRUPTED", "登记前中断")
+
+    manager.create_app = interrupted_create
+    target = tmp_path / "target"
+    with pytest.raises(AppProjectError):
+        service.start(
+            source, target, migration_id="migration-choice",
+            persistent_data_isolation="Y",
+        )
+    assert service.status(target)["persistent_data_isolation"] == "Y"
+
+    manager.create_app = original_create
+    service.resume(target)
+    assert manager.create_calls[0]["persistent_data_isolation"] == "Y"
+
+
+def test_old_migration_state_without_choice_resumes_as_n(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    manager = FakeAppManager()
+    service = MigrationService(app_manager=manager)
+    original_create = manager.create_app
+    manager.create_app = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AppProjectError("APP-TEST-INTERRUPTED", "登记前中断")
+    )
+    target = tmp_path / "target"
+    with pytest.raises(AppProjectError):
+        service.start(source, target, migration_id="migration-legacy-choice")
+
+    state_path = target / ".opscli" / "migration" / "migration-legacy-choice" / "migration.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state.pop("persistent_data_isolation", None)
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    manager.create_app = original_create
+
+    service.resume(target)
+    assert manager.create_calls[0]["persistent_data_isolation"] == "N"
+
+
+def test_invalid_migration_choice_rejects_before_copy(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    target = tmp_path / "target"
+    with pytest.raises(AppProjectError) as caught:
+        MigrationService(app_manager=FakeAppManager()).start(
+            source, target, persistent_data_isolation="maybe",
+        )
+    assert caught.value.code == "APP-ARGUMENT"
+    assert not target.exists()
+
+
+def test_user_isolation_migration_reports_actionable_target_guidance(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    (source / "public" / "dashboard" / "data").mkdir(parents=True)
+    (source / "public" / "dashboard" / "data" / "report.json").write_text("{}", encoding="utf-8")
+    manager = FakeAppManager()
+    service = MigrationService(app_manager=manager)
+    target = tmp_path / "target"
+
+    started = service.start(source, target, persistent_data_isolation="Y")
+    guidance = started["user_isolation_guidance"]
+    assert guidance["business_isolation_verified_by_cli"] is False
+    assert "data" in guidance["data_locations"]
+    assert "public/dashboard/data" in guidance["public_snapshot_locations"]
+    assert {step["code"] for step in guidance["next_steps"]} >= {
+        "inventory_data", "isolate_reads_and_writes", "empty_user_state", "verify_and_resume",
+    }
+    assert str(target) in guidance["resume_command"]
+    assert service.status(target)["user_isolation_guidance"] == guidance
+    assert service.verify(target)["user_isolation_guidance"] == guidance
+
+
+def test_site_isolation_migration_keeps_existing_response_shape(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    result = MigrationService(app_manager=FakeAppManager()).start(
+        source, tmp_path / "target", persistent_data_isolation="N",
+    )
+    assert "user_isolation_guidance" not in result
+
+
+def test_user_isolation_migration_generates_chinese_assessment_and_two_legacy_choices(
+    tmp_path: Path,
+) -> None:
+    source = _source(tmp_path)
+    target = tmp_path / "target"
+    service = MigrationService(app_manager=FakeAppManager())
+
+    started = service.start(source, target, app_name="测试迁移", persistent_data_isolation="Y")
+    assessment = Path(started["assessment_path"])
+    assert assessment == target / "MIGRATION_ASSESSMENT.md"
+    content = assessment.read_text(encoding="utf-8")
+    assert "# 测试迁移迁移评估" in content
+    assert "## 已确认事项" in content
+    assert "## 当前进度" in content
+    assert "旧数据归属待确认" in content
+    assert "Confirmed decisions" not in content
+    assert [item["code"] for item in started["legacy_data_choices"]] == [
+        "creator_only", "none",
+    ]
+
+    selected = service.select_legacy_data(target, disposition="creator_only")
+    assert selected["legacy_data_disposition"] == "creator_only"
+    assert "仅创建人继承" in assessment.read_text(encoding="utf-8")
+    assert service.status(target)["legacy_data_disposition"] == "creator_only"
+    assert "仅创建人继承" in selected["user_isolation_guidance"]["next_steps"][0]["action"]
+
+    assessment.write_text("# 用户补充的评估\n", encoding="utf-8")
+    service.select_legacy_data(target, disposition="none")
+    assert assessment.read_text(encoding="utf-8") == "# 用户补充的评估\n"
+    assert service.status(target)["assessment_needs_update"] is True
+
+
+def test_site_isolation_does_not_ask_legacy_data_question(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    target = tmp_path / "target"
+    service = MigrationService(app_manager=FakeAppManager())
+    started = service.start(source, target, persistent_data_isolation="N")
+    assert "legacy_data_choices" not in started
+    assert Path(started["assessment_path"]).is_file()
+    with pytest.raises(AppProjectError) as caught:
+        service.select_legacy_data(target, disposition="creator_only")
+    assert caught.value.code == "APP-MIGRATION-LEGACY-DATA"
+
+
+def test_same_isolation_selection_preserves_confirmed_legacy_data(tmp_path: Path) -> None:
+    source = _source(tmp_path, runnable=False)
+    target = tmp_path / "target"
+    service = MigrationService(app_manager=FakeAppManager())
+    service.start(source, target, persistent_data_isolation="Y")
+    service.select_legacy_data(target, disposition="creator_only")
+
+    result = service.select_isolation(target, persistent_data_isolation="Y")
+    assert result["legacy_data_disposition"] == "creator_only"
+
+
+def test_migration_preserves_source_assessment_and_generates_distinct_chinese_file(
+    tmp_path: Path,
+) -> None:
+    source = _source(tmp_path)
+    (source / "MIGRATION_ASSESSMENT.md").write_text("# Earlier work\n", encoding="utf-8")
+    target = tmp_path / "target"
+    result = MigrationService(app_manager=FakeAppManager()).start(source, target)
+    assert (target / "MIGRATION_ASSESSMENT.md").read_text(encoding="utf-8") == "# Earlier work\n"
+    assert Path(result["assessment_path"]).name.startswith("MIGRATION_ASSESSMENT-")
+    assert "迁移评估" in Path(result["assessment_path"]).read_text(encoding="utf-8")
+
+
+def test_migration_rejects_assessment_path_outside_target(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    target = tmp_path / "target"
+    service = MigrationService(app_manager=FakeAppManager())
+    result = service.start(source, target)
+    state_path = Path(result["state_path"])
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["assessment_file"] = "../outside.md"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    with pytest.raises(AppProjectError) as caught:
+        service.verify(target)
+    assert caught.value.code == "APP-MIGRATION-STATE"
+    assert not (tmp_path / "outside.md").exists()
+
+
+@pytest.mark.parametrize("isolation", ["Y", "N"])
+def test_migration_follow_up_waits_for_technical_delivery(tmp_path: Path, isolation: str) -> None:
+    source = _source(tmp_path)
+    (source / "Dockerfile").unlink()
+    target = tmp_path / "target"
+    result = MigrationService(app_manager=FakeAppManager()).start(
+        source, target, persistent_data_isolation=isolation,
+    )
+
+    assert result["delivery_ready"] is False
+    assert result["follow_up"]["stage"] == "continue_migration"
+    assert [item["reply"] for item in result["follow_up"]["actions"]] == [
+        "继续完成当前迁移项目",
+    ]
+
+
+@pytest.mark.parametrize("isolation", ["Y", "N"])
+def test_migration_follow_up_requires_current_validation_before_push(
+    tmp_path: Path, isolation: str,
+) -> None:
+    source = _source(tmp_path)
+    target = tmp_path / "target"
+    service = MigrationService(app_manager=FakeAppManager())
+    started = service.start(source, target, persistent_data_isolation=isolation)
+    assert started["delivery_ready"] is True
+    if isolation == "Y":
+        assert started["follow_up"]["stage"] == "needs_legacy_decision"
+        service.select_legacy_data(target, disposition="creator_only")
+        service.verify(target)
+    else:
+        assert started["follow_up"]["stage"] == "needs_validation"
+    current = service.status(target)
+    assert current["follow_up"]["stage"] == "needs_validation"
+    assert [item["reply"] for item in current["follow_up"]["actions"]] == [
+        "启动当前项目", "继续验证当前迁移项目",
+    ]
+
+    manifest = target / ".opscli" / "migration" / started["migration_id"] / "validation-manifest.json"
+    manifest.write_text(json.dumps({
+        "release_ready": True,
+        "contracts": {name: {"passed": True} for name in (
+            "migration_integrity", "dual_runtime", "release_gate",
+        )},
+        "release_fingerprint": migration_release_fingerprint(target),
+    }), encoding="utf-8")
+    ready = service.status(target)["follow_up"]
+    assert ready["stage"] == "ready_to_push"
+    assert [item["reply"] for item in ready["actions"]] == [
+        "启动当前项目", "推送当前项目",
+    ]
+
+    (target / "README.md").write_text("changed", encoding="utf-8")
+    stale = service.status(target)["follow_up"]
+    assert stale["stage"] == "needs_validation"
+    assert "推送当前项目" not in [item["reply"] for item in stale["actions"]]
+
+    manifest.write_text("{broken", encoding="utf-8")
+    assert service.status(target)["follow_up"]["stage"] == "needs_validation"
+
+    manifest.write_text(json.dumps({
+        "release_ready": False,
+        "contracts": {"migration_integrity": {"passed": False}},
+    }), encoding="utf-8")
+    assert service.status(target)["follow_up"]["stage"] == "needs_validation"
+
+
+def test_user_isolation_manual_adaptation_lists_failed_checks(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    (source / "Dockerfile").unlink()
+    (source / "web").mkdir()
+    (source / "web" / "index.html").write_text(
+        '<script src="/app.js"></script>', encoding="utf-8",
+    )
+
+    result = MigrationService(app_manager=FakeAppManager()).start(
+        source, tmp_path / "target", persistent_data_isolation="Y",
+    )
+
+    guidance = result["user_isolation_guidance"]
+    assert result["delivery_ready"] is False
+    assert "dockerfile_present" in guidance["blocking_checks"]
+    assert "public_path_contract" in guidance["blocking_checks"]
+    assert guidance["public_path_examples"] == ["web/index.html"]
+    assert "production_adaptation" in {step["code"] for step in guidance["next_steps"]}
+    assert "生产 Dockerfile" in next(
+        step["action"] for step in guidance["next_steps"]
+        if step["code"] == "production_adaptation"
+    )
+
+
+def test_select_isolation_updates_unregistered_migration(tmp_path: Path) -> None:
+    source = _source(tmp_path, runnable=False)
+    service = MigrationService(app_manager=FakeAppManager())
+    target = tmp_path / "target"
+    service.start(source, target, migration_id="migration-reselect")
+
+    result = service.select_isolation(target, persistent_data_isolation="Y")
+    assert result["persistent_data_isolation"] == "Y"
+    assert service.status(target)["persistent_data_isolation"] == "Y"
+    assert result["app_id"] is None
+
+
+@pytest.mark.parametrize("locked_by", ["creation", "binding", "registered"])
+def test_select_isolation_rejects_after_creation_boundary(
+    tmp_path: Path, locked_by: str,
+) -> None:
+    source = _source(tmp_path, runnable=False)
+    service = MigrationService(app_manager=FakeAppManager())
+    target = tmp_path / "target"
+    service.start(source, target, migration_id="migration-reselect-locked")
+    if locked_by == "creation":
+        (target / ".opscli" / "creation.json").write_text("{}", encoding="utf-8")
+    elif locked_by == "binding":
+        (target / ".opscli" / "app.json").write_text("{}", encoding="utf-8")
+    else:
+        state_path = target / ".opscli" / "migration" / "migration-reselect-locked" / "migration.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["app_id"] = "Ab123"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    with pytest.raises(AppProjectError) as caught:
+        service.select_isolation(target, persistent_data_isolation="Y")
+    assert caught.value.code == "APP-MIGRATION-ISOLATION-LOCKED"
+    assert service.status(target)["persistent_data_isolation"] == "N"
 
 
 def test_non_empty_requested_target_uses_timestamp_child(tmp_path: Path) -> None:
@@ -462,6 +859,31 @@ def test_verify_allows_target_maintenance_after_copy_baseline_passes(
     assert verified["passed"] is True
     assert verified["checks"]["copy_verified"] is True
     assert verified["checks"]["source_unchanged"] is True
+
+
+def test_verify_reports_live_source_data_changes_without_blocking_delivery(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    service = MigrationService(app_manager=FakeAppManager())
+    result = service.start(source, tmp_path / "target", migration_id="migration-live-data")
+
+    (source / "data" / "seed.db").write_text("new live record", encoding="utf-8")
+    verified = service.verify(result["target_root"], migration_id="migration-live-data")
+
+    assert verified["passed"] is True
+    assert verified["checks"]["source_unchanged"] is True
+    assert verified["source_runtime_changed"] == ["data/seed.db"]
+
+
+def test_verify_still_blocks_changed_source_code(tmp_path: Path) -> None:
+    source = _source(tmp_path)
+    service = MigrationService(app_manager=FakeAppManager())
+    result = service.start(source, tmp_path / "target", migration_id="migration-source-code")
+
+    (source / "README.md").write_text("changed business source", encoding="utf-8")
+    verified = service.verify(result["target_root"], migration_id="migration-source-code")
+
+    assert verified["passed"] is False
+    assert verified["checks"]["source_unchanged"] is False
 
 
 def test_resume_rejects_copy_drift_before_copy_baseline_passes(tmp_path: Path) -> None:

@@ -237,7 +237,7 @@ OPS 业务路由必须通过 `Depends(get_query_gateway)` 获取 `QueryGateway`�
 - `third_party_source_snapshot` 和 `third_party_async_job` 的读写、UPSERT、索引与 pending 复用都包含 `owner_user_id`。
 - Keepa 同时检查 HTTP 状态和响应 `success`，失败不清空最后有效快照。
 - SellerSprite pending 任务复用 `job_id`，`failed/cancelled` 停止轮询，HTTP 202 不被当作完成。
-- Keepa 正式商品记录按 `$.data.data[*]` 对象结构投影；SellerSprite `columns + rows` 按已验证列名投影，不按旧路径、列序或相似字段回退。
+- Keepa AppHub 请求默认选择顶层 `view="raw"`、`export_format="json"`，商品场景默认请求 `params.aplus=true`；正式商品记录按 `$.data.products[*]` 对象结构投影，完整 `body.data` 业务对象先保留再生成页面字段。SellerSprite `columns + rows` 按已验证列名投影，不按旧路径、列序或相似字段回退。
 - 第三方响应先完成字段投影和必填业务角色校验，再保存快照；结构不匹配时返回 `degraded` 并保留最后有效快照。
 - JSON 原始业务数据与用户加工结果分表；XLS/XLSX、二进制和临时下载 URL 未写入 SQLite。
 - 网络调用发生在 SQLite 事务外，写入使用短事务和批量操作。

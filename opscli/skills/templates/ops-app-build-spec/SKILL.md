@@ -46,15 +46,24 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 
 ### 源码复制迁移门禁
 
-1. 明确源项目目录和迁移目标根目录，并从源项目真实文档、包脚本和启动入口记录本地运行基线、可复用依赖环境与风险触发项；包内存在多个入口时以 README、DEPLOY 和入口脚本确定真实业务入口，已有编排器时复用编排器；源目录只读。
-2. 执行 `opscli app migrate start --source "<source-project>" [--target-root "<target-root>"] --json`，命令复制源码、写入本地迁移标识、建立最小适配层；只有启动与适配证据明确时才继续普通 AppHub create 和 Git init。
-3. 通过 `opscli app migrate status --target "<target-project>" --json` 查看状态；通过 `opscli app migrate verify --target "<target-project>" --json` 验证源目录未变更、目标隔离、复制/启动/适配清单、`app.yaml` 身份、Git 和 binding。
+1. 明确源项目目录和迁移目标根目录，并从源项目真实文档、包脚本和启动入口记录本地运行基线、可复用依赖环境与风险触发项；包内存在多个入口时以 README、DEPLOY 和入口脚本确定真实业务入口，已有编排器时复用编排器；源目录只读。执行 `migrate start` 前询问创建人选择持久化业务数据保存方式。用户可见选项不显示 Y/N，不在选项中写具体处理措施；选择后按 [隔离改选与项目处理指引](references/isolation-reselection.md) 盘点源项目和目标副本的数据及页面依赖，按用户隔离时确认每位成员的数据来源和无数据页面，按站点隔离时核对实际共享范围及个人数据；无法从代码判断的归属继续向用户确认，在迁移目标副本中完善并验证相关功能，不能把选定策略视为迁移改造完成。点击“跳过”视为 N；关闭、取消或问询失败时暂停迁移：
+
+   > 问题：迁移后的看板「{站点名}」的持久化业务数据采用哪种保存方式？
+   >
+   > 按用户隔离：业务记录、快照和加工结果按访问者分别保存和读取。（风险提醒：原项目的业务 JSON 和快照不会自动生成其他成员的专属数据；其他人员访问站点时，依赖这些数据的页面可能空白或报错；公开文件不会自动隔离。后续需站点创建人在Codex中结合项目实际需求，持续完善优化相关功能。）
+   >
+   > 按站点隔离：有当前站点访问权限的成员共享站点明确设为共享的业务记录、导入 JSON 中的数据，以及创建人按自身 OPS 权限保存的快照和加工结果；个人输入和查询历史仍私有。【推荐】
+
+2. 执行 `opscli app migrate start --source "<source-project>" [--target-root "<target-root>"] --persistent-data-isolation "<Y|N>" --json`，内部按用户隔离映射 Y、按站点隔离及跳过映射 N；命令复制源码、保存选择与迁移标识、建立最小适配层，恢复时沿用已保存选择。只有启动与适配证据明确时才继续普通 AppHub create 和 Git init。
+3. 通过 `opscli app migrate status --target "<target-project>" --json` 查看状态；通过 `opscli app migrate verify --target "<target-project>" --json` 验证源目录未变更、目标隔离、复制/启动/适配清单、`app.yaml` 身份、Git 和 binding。按用户隔离时读取返回的 `user_isolation_guidance`，结合项目真实代码逐项处理；`manual_required` 或 `delivery_ready=false` 不是自动结束本轮迁移的理由，继续在原目标目录修复并复验，不重新执行 `migrate start`。读取 `follow_up` 作为最终回复的可选操作依据，不能凭 `delivery_ready=true` 自行宣称可推送。若状态返回 `legacy_data_choices`，按返回的 `legacy_data_question` 只给创建人“仅创建人继承”和“全部不继承”两项；不要添加“指定成员”或“所有成员继承”选项。用户通过自由输入提出特殊分配时另行核对数据与权限，不默认要求邮箱。取得选择后执行 `opscli app migrate select-legacy-data --target "<target-project>" --disposition "<creator_only|none>" --json`；跳过或关闭问询不推断归属，旧数据归属待确认时不得推送。
 4. 按 [迁移验证合同](references/migration-validation-contract.md) 执行 `migration_integrity`、`dual_runtime`、`release_gate` 三项合同。`dual_runtime` 默认仅执行原本地入口和 AppHub 薄适配入口两个轻量冒烟；只有修改业务/API 语义、公共路径、SPA/WebSocket、存储、后台任务、进程模型或业务执行链路时，才启用 `--require-parity` 定向检查业务一致性。缺少发布资产时不得进入 push。
-5. 验证阶段优先复用已有 `.venv`、`node_modules`、pnpm store 和构建缓存；锁文件与依赖声明未变化时不重装依赖，生产构建同一轮最多一次，相同命令复用结果，默认不跑完整 E2E。任一合同失败时只修改目标副本并定向复验，直到 `release_ready=true`；业务重写、数据删除、敏感权限变化和外部阻塞必须停止并说明。
+5. 验证阶段优先复用已有 `.venv`、`node_modules`、pnpm store 和构建缓存；锁文件与依赖声明未变化时不重装依赖，生产构建同一轮最多一次，相同命令复用结果，默认不跑完整 E2E。任一合同失败时只修改目标副本并定向复验，直到 `release_ready=true`；已确认归属的按用户隔离读写改造属于迁移任务，继续实现和验证。需要业务重写、删除数据、改变用户已确认的权限边界或遇到外部阻塞时才暂停并说明具体决策点。
 6. 前后端启动方式变更或未识别时执行 `opscli app migrate scan-startup --target "<target-project>" --json`；人工补齐后执行 `opscli app migrate resume --target "<target-project>" --json`，不得手工伪造状态。
 7. 发现旧的模板重构迁移状态时，先执行 `opscli app migrate convert-legacy --target "<target-project>" --json`，命令只备份并转换状态，不修改业务源码。
 8. 用户已在本轮授权 `push_on_success` 且最终文件范围未变化时，`release_ready=true` 后执行 `opscli app push --wait --json`；未授权时停在验证通过状态。按本次提交 SHA 等待发布结果。
 9. 上述入口识别、启动模式、清单、验证器和 push 前指纹门禁只适用于 `origin_type=migration_copy`；普通新建项目继续使用原有模板克隆、`app create/init/push` 逻辑，不扫描业务入口，不生成也不读取迁移验证清单。
+
+迁移评估记录使用中文：迁移服务会在状态中返回 `assessment_path`，并在该路径生成中文 `MIGRATION_ASSESSMENT.md`；同名源文件存在时使用带迁移 ID 的独立文件，保留源文件。Codex 在此基础上补充项目级证据，不创建另一份英文评估。所有迁移说明，包括 `MIGRATION_ASSESSMENT.md`、`docs/ops-app/assessment.md` 和 `docs/ops-app/migration-notes.md`，标题、表头、正文、结论、风险和后续操作均用中文；命令、字段、路径及错误码保留原文。已有人为修改时 CLI 不覆盖文档，Codex 需根据 `assessment_needs_update` 核对并更新。将内部诊断与用户需决策的事项分开记录。缺 Docker、本轮未做线上刷新或运行数据尚未导入等事实，应由 Codex 继续核查其影响；确实会使页面不可用的数据缺口必须处理或明确说明创建人需要决定什么。
 ### AppHub 真实取数交付门禁
 
 页面需要 OPS、Keepa 或 SellerSprite 数据时，必须委托 `$ops-app-data-builder` 完成“需求识别 → 正式查询尝试 → 合同固化 → 业务 API/页面接入”的闭环。业务范围已经足够明确时，不得因为用户没有提供 dataset、field、scenario 或轮询参数而停止；这些技术细节由对应查询 Skill 验证并回填。
@@ -72,7 +81,14 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 
 ## 新项目
 
-1. 确认 Git 基础门禁已通过，再确认应用展示名称和目标目录不存在或为空。创建前询问创建人：“当前站点是否启用持久化业务数据按用户隔离？是（Y）：业务记录、快照和加工结果按访问者分别保存和读取；否（N）：拥有站点访问权限的成员共享这些数据，可能看到创建人基于自身 OPS 权限保存的结果。页面结构和 OPS 实时查询不受影响。”必须取得明确的 Y/N 答案，不能代选。
+1. 确认 Git 基础门禁已通过，再确认应用展示名称和目标目录不存在或为空。创建前询问创建人选择持久化业务数据的保存方式。用户可见的问题和选项不显示 Y/N，也不添加共同说明；选项名称后直接附对应说明，按站点隔离的说明末尾保留“【推荐】”。内部按用户隔离映射为 Y，按站点隔离映射为 N；点击“跳过”时视为选择 N，不因“跳过”额外提示默认策略。关闭提问、取消或工具失败不视为“跳过”，未取得选择或跳过结果时暂停建站：
+
+   > 问题：看板「{站点名}」的持久化业务数据采用哪种保存方式？
+   >
+   > 按用户隔离：业务记录、快照和加工结果按访问者分别保存和读取。
+   >
+   > 按站点隔离：有当前站点访问权限的成员共享这些数据，可能看到创建人基于自身 OPS 权限保存的结果；个人输入和查询历史等仍私有。【推荐】
+
 2. 使用 `opscli` 正式命令克隆模板；Git 检测、模板 clone 和模板根 `.git` 清理均由 `opscli` 自身运行时完成：
 
    ```bash
@@ -81,7 +97,7 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 
    命令直接 clone 到目标目录，成功后立即删除项目根目录 `.git` 并验证其不存在；保留 `.gitignore` 和原有项目说明，不使用临时目录。任一步失败都停止，禁止手动跳过清理继续开发。
 
-3. 模板准备成功后立即创建 AppHub 应用并写入本地 binding：
+3. 模板准备成功后立即创建 AppHub 应用并写入本地 binding。按上述内部映射显式传入 Y 或 N，不得省略该参数：
 
    ```bash
    opscli app create "<app-name>" --path "<project-directory>" --persistent-data-isolation "<Y|N>" --json
@@ -96,13 +112,21 @@ description: AppHub 模板看板项目的开发规范。创建、开发、排错
 5. 核对独立 Git 根、`master` 分支和 `origin`，确认 `origin` 不指向统一模板仓库；首次绑定目标远端必须已有 `git-bind-preflight` 成功证据，正常后续 push 不重复执行空仓库预检。确认 `.opscli/app.json.app_id == app.yaml.app_id`，并按部署规范检查 binding。
 6. 开发前读取目标项目的规则与本轮参考文件，再实现业务需求。
 
+普通新建不生成迁移评估文件；若业务开发需要新增评估或项目说明，面向创建人的标题、表头、正文和结论均用中文，技术标识保留原文。
+
 clone 并脱离模板 Git 元数据、`create` 和 `init` 是开始开发前连续执行的必需步骤。`create/init` 不负责获取模板。任何一步失败都停止后续开发，业务代码不得推回模板仓库。不得运行项目生成器、手写替代脚手架，或从 Skill 复制应用代码与发布资产。
+
+## 数据隔离改选
+
+用户在新建、迁移进行中或完成后要求改选时，读取 [隔离改选与项目处理指引](references/isolation-reselection.md)。按当前项目的真实创建与发布状态展示目标选项的括号风险提醒；选定后继续盘点并处理具体项目的代码、数据和配置。已登记应用不能通过重复 `app create` 或修改本地标记原地换策略。
 
 ## 已有看板与项目约定
 
 应用唯一身份是严格匹配 `^[0-9A-Za-z]{5}$`、区分大小写的 `app_id`。只接受 schema v4 的 `.opscli/app.json`；v1、v2、v3、`site_name/site_id/created_by` 旧字段、非法 ID 或缺失环境标识时立即停止，不迁移、不备份替换。仅在目录完全没有 binding 时，核对平台应用 ID 后执行 `opscli app init "<project-directory>" --app-id "<app_id>" --json`。`--app` 仅核对 slug，不能查询、选择、恢复或创建应用。
 
 创建超时或失败后立即停止创建流程，报告错误码、`request_id` 和核对方式。AppHub 可能已登记应用；同一账号和 slug 的再次 POST 可能产生新的 `app_id`，不得依据服务端或客户端“幂等重试”提示自行重跑 `create`、`migrate resume`，也不得换目录重跑 `migrate start`。先在 AppHub 核对是否已有 `app_id`；已有应用优先用明确 ID 恢复。只有用户在新的指令中明确要求重试，且原目标目录存在未完成创建记录时，才在原目录以原 Y/N 选择执行一次 `opscli app create <name> --path <project> --persistent-data-isolation <Y|N> --retry-create`，或 `opscli app migrate resume --target <project> --retry-create`；不能自行加上此参数，也不能因为一次人工重试失败就继续自动重试。创建意图 UUID 只在本地用于防重复，不作为 `Idempotency-Key` 发送。真实 `app_id` 同时写入 `app.yaml` 和本地 binding；仓库地址只使用平台返回的 `repo_url`。
+
+用户在结果不明后要求改选时，列表暂时查不到应用不等于平台确认未创建。只有取得平台明确的未登记结论，才在原目录执行 `opscli app abandon-create <name> --path <project> --confirmed-not-created --json` 归档本地意图；迁移目标随后执行 `opscli app migrate select-isolation --target <project> --persistent-data-isolation <Y|N> --json`，再 `migrate resume`。若平台已有应用，按其 app_id 恢复后走独立候选站点流程；未查明结果时保留创建保护。
 
 Git 凭据由 `app init` 和 `app push` 自动恢复：现有凭据探测成功时直接复用；明确属于认证失败时，平台未绑定凭据则首次签发，平台已绑定凭据则自动请求服务端轮换。非认证类 Git 失败不得触发凭据刷新，用户无需操作或理解轮换参数。
 
@@ -143,6 +167,7 @@ Git 凭据由 `app init` 和 `app push` 自动恢复：现有凭据探测成功�
 ## 本地开发预览
 
 - 用户明确提出“本地启动当前项目”“本地预览”“启动开发环境”或“边改边看”等请求时，视为已授权启动本地服务，统一调用 `opscli app dev <project-root>`。
+- 迁移状态提示 `启动当前项目` 时也视为上述本地启动请求；仅在 `follow_up` 包含该操作时对创建人展示。启动后继续用 `dev-status` 核对项目归属与实际 URL。
 - 不得绕过 `opscli app dev` 直接调用 `uvicorn`、`npm run dev` 或 `pnpm dev`；模板项目由该命令生成和校验 `.env`、准备依赖、启动后端 reload 与前端 Vite 热更新，并在失败时阻止服务继续启动。
 - 源码复制迁移项目按迁移清单分流：已有 FastAPI 迁移流程保持不变；无 backend 的 Node 单服务项目复用已记录的 dev 脚本、包管理器和工作目录，不要求补造 backend/frontend、拉取模板或创建 Python 环境。已有 node_modules 时不重装，不执行生产 build；不支持或已漂移的入口按错误提示重新扫描，不擅自改写清单或业务源码。
 - 默认启动由命令从后端 `8035`、前端 `5173` 起自动选择空闲端口；不得为释放默认端口而停止、重启或干扰其他项目，也不得在命令正常工作时手动猜测端口。用户显式指定端口时遵循命令的严格校验结果。
@@ -301,4 +326,8 @@ database:
 
 ## 输出
 
-简要报告修改文件、实际验证、交付状态和阻塞项。迁移任务必须以 `opscli app migrate status` 的 `delivery_ready` 为最终表述依据；`delivery_ready=false` 时明确写“阶段性预览，尚未交付”。未执行的测试、构建、浏览器验收或线上部署不得写成通过。
+简要报告修改文件、实际验证、交付状态和阻塞项。迁移任务必须以 `opscli app migrate status` 的 `delivery_ready` 为最终表述依据；`delivery_ready=false` 时明确写“阶段性预览，尚未交付”，并说明已完成什么、Codex 下一步将在原目标目录执行什么、哪些决定确实需要用户提供，不能只输出状态或笼统要求用户“人工补齐”。按用户隔离的 CLI 技术门禁不能代替跨用户业务隔离验收。未执行的测试、构建、浏览器验收或线上部署不得写成通过。
+
+迁移任务最终回复必须在最后一次改动后重新调用 `opscli app migrate status --target "<target-project>" --json` 并读取 `follow_up.actions`。`follow_up.stage=needs_legacy_decision` 时先询问返回的两项旧数据归属选择，不提示推送。收到推送口令后，复核目标文件范围、数据归属与按用户隔离的跨用户业务行为，再执行 `opscli app push --wait --json`；AppHub 自动构建发布，最终按本次 SHA 报告结果。不要将提交、安装 Docker、线上 OPS/Keepa/SellerSprite 刷新或导入数据卷笼统列为创建人必须自行完成的步骤；真实数据阻塞应说明影响和需要的业务决定。
+
+最终回复中，把每个可直接发送的口令单独写成 Markdown 行内代码，不加引号，使其显示为灰底标签；标签只是可复制的提示词，不暗示可以点击。按 `follow_up.actions` 只展示当前可用项，并紧跟一句说明执行后会发生什么。可用时写成“本地预览：回复 `启动当前项目`，启动后返回实际地址供本地预览调试。”以及“线上发布：回复 `推送当前项目`，推送成功后 AppHub 自动构建发布。”待继续时写“回复 `继续完成当前迁移项目`”或“回复 `继续验证当前迁移项目`”。技术字段和门禁细节放在简要状态或评估记录中，不与用户操作口令混排。

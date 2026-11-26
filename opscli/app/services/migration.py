@@ -17,11 +17,13 @@ import yaml
 
 from opscli.app.domain.exceptions import AppProjectError
 from opscli.app.services.manager import AppManager
+from opscli.app.services.migration_assessment import render_migration_assessment
 from opscli.app.services.migration_contract import (
     inspect_migration_frontend_build,
     inspect_migration_public_paths,
     inspect_migration_release_assets,
     inspect_migration_runtime_assets,
+    migration_release_fingerprint,
 )
 from opscli.app.services.migration_runtime_adaptation import (
     apply_migration_runtime_adaptations,
@@ -118,7 +120,11 @@ class MigrationService:
         *,
         app_name: str | None = None,
         migration_id: str | None = None,
+        persistent_data_isolation: str = "N",
     ) -> dict[str, Any]:
+        """复制源项目，并按本次选择登记新应用；旧 SDK 调用默认沿用 N。"""
+        if persistent_data_isolation not in {"Y", "N"}:
+            raise AppProjectError("APP-ARGUMENT", "持久化业务数据隔离选项必须是 Y 或 N。")
         source_path = self._resolve_existing_directory(source, "源项目")
         migration_key = self._migration_id(migration_id)
         if target_root is not None:
@@ -143,6 +149,7 @@ class MigrationService:
             "target_root": str(target_path),
             "target_reason": target_reason,
             "app_name": app_name.strip() if app_name and app_name.strip() else source_path.name,
+            "persistent_data_isolation": persistent_data_isolation,
             "phase": "target_resolved",
             "status": "running",
             "delivery_ready": False,
@@ -193,6 +200,12 @@ class MigrationService:
                 startup_status=startup["status"],
                 updated_at=_now(),
             )
+            assessment_file = "MIGRATION_ASSESSMENT.md"
+            if (staging / assessment_file).exists():
+                assessment_file = f"MIGRATION_ASSESSMENT-{migration_key}.md"
+            state["assessment_file"] = assessment_file
+            self._record_generated_file(state, assessment_file)
+            self._refresh_assessment(staging, state)
             self._scan_and_write_adaptation(staging, state, startup)
             self._write_json(migration_dir / "migration.json", state)
             if target_existed:
@@ -245,6 +258,63 @@ class MigrationService:
             self._write_state(root, state["migration_id"], state)
             raise
 
+    def select_isolation(
+        self,
+        target: str | Path = ".",
+        *,
+        persistent_data_isolation: str,
+        migration_id: str | None = None,
+    ) -> dict[str, Any]:
+        """仅在 AppHub 创建请求发出前更新迁移选择，并返回当前状态。"""
+        if persistent_data_isolation not in {"Y", "N"}:
+            raise AppProjectError("APP-ARGUMENT", "持久化业务数据隔离选项必须是 Y 或 N。")
+        root, state, _ = self._load_context(target, migration_id)
+        if (
+            state.get("app_id")
+            or (root / ".opscli" / "app.json").exists()
+            or (root / ".opscli" / "creation.json").exists()
+        ):
+            raise AppProjectError(
+                "APP-MIGRATION-ISOLATION-LOCKED",
+                "AppHub 创建请求已发出或应用已登记，不能在原迁移目录直接改选。",
+                fix_hint="先核对创建结果；已登记时从当前项目源码建立独立候选站点。",
+            )
+        if state.get("status") == "running":
+            raise AppProjectError(
+                "APP-MIGRATION-IN-PROGRESS",
+                "迁移命令仍处于运行状态，请在可恢复阶段改选。",
+            )
+        if state.get("persistent_data_isolation", "N") != persistent_data_isolation:
+            if persistent_data_isolation == "Y":
+                state["legacy_data_disposition"] = "pending"
+            else:
+                state.pop("legacy_data_disposition", None)
+        state["persistent_data_isolation"] = persistent_data_isolation
+        self._write_state(root, state["migration_id"], state)
+        return self.status(root, migration_id=state["migration_id"])
+
+    def select_legacy_data(
+        self,
+        target: str | Path = ".",
+        *,
+        disposition: str,
+        migration_id: str | None = None,
+    ) -> dict[str, Any]:
+        """记录按用户隔离迁移的旧数据归属决定，不直接复制业务数据。"""
+        if disposition not in {"creator_only", "none"}:
+            raise AppProjectError("APP-ARGUMENT", "旧数据归属只能选择 creator_only 或 none。")
+        root, state, _ = self._load_context(target, migration_id)
+        if state.get("persistent_data_isolation") != "Y":
+            raise AppProjectError("APP-MIGRATION-LEGACY-DATA", "按站点隔离迁移不需要选择个人旧数据归属。")
+        if state.get("status") == "running":
+            raise AppProjectError("APP-MIGRATION-IN-PROGRESS", "迁移命令仍在运行，请完成当前阶段后再选择。")
+        if state.get("legacy_data_disposition") != disposition:
+            state["legacy_data_disposition"] = disposition
+            state["delivery_ready"] = False
+            state["status"] = "manual_required"
+            self._write_state(root, state["migration_id"], state)
+        return self.status(root, migration_id=state["migration_id"])
+
     def _continue_migration(
         self, root: Path, state: dict[str, Any], *, retry_create: bool = False,
     ) -> dict[str, Any]:
@@ -264,7 +334,11 @@ class MigrationService:
             return self._migration_result(
                 root,
                 state,
-                message="源码副本已建立；启动方式无法可靠识别，需要人工补充后执行 migrate resume。",
+                message=(
+                    "源码副本已建立；请按 user_isolation_guidance 在原目标目录继续核对启动和数据隔离。"
+                    if state.get("persistent_data_isolation") == "Y"
+                    else "源码副本已建立；启动方式无法可靠识别，需要人工补充后执行 migrate resume。"
+                ),
             )
         if adaptation["status"] == "adaptation_manual_required":
             state.update(
@@ -276,18 +350,25 @@ class MigrationService:
             return self._migration_result(
                 root,
                 state,
-                message="源码副本已建立；缺少可验证的 AppHub 生产适配资产，需要人工补齐后执行 migrate resume。",
+                message=(
+                    "源码副本已建立；请按 user_isolation_guidance 在原目标目录继续完成按用户隔离和生产适配。"
+                    if state.get("persistent_data_isolation") == "Y"
+                    else "源码副本已建立；缺少可验证的 AppHub 生产适配资产，需要人工补齐后执行 migrate resume。"
+                ),
             )
 
         manager = self._get_manager()
         create_result: dict[str, Any] | None = None
         init_result: dict[str, Any] | None = None
         if not state.get("app_id"):
+            isolation = state.get("persistent_data_isolation", "N")
+            if isolation not in {"Y", "N"}:
+                raise AppProjectError("APP-MIGRATION-STATE", "迁移状态中的数据隔离选项无效。")
             create_result = manager.create_app(
                 str(state.get("app_name") or root.name),
                 path=root,
                 include_default_database=False,
-                persistent_data_isolation="N",
+                persistent_data_isolation=isolation,
                 retry_create=retry_create,
             )
             app_id = create_result.get("app_id")
@@ -311,7 +392,11 @@ class MigrationService:
                 root,
                 state,
                 create=create_result,
-                message="AppHub 应用已登记，但最小适配层仍需人工处理；完成后执行 migrate resume。",
+                message=(
+                    "AppHub 应用已登记；请按 user_isolation_guidance 在原目标目录继续完成按用户隔离和生产适配。"
+                    if state.get("persistent_data_isolation") == "Y"
+                    else "AppHub 应用已登记，但最小适配层仍需人工处理；完成后执行 migrate resume。"
+                ),
             )
 
         if state.get("phase") not in {"initialized", "push_ready"}:
@@ -325,7 +410,11 @@ class MigrationService:
             "target_notice": self._target_notice(root, state),
             "create": create_result,
             "init": init_result,
-            "message": "源码复制、最小适配、AppHub 登记和 Git 初始化已完成。",
+            "message": (
+                "源码复制、AppHub 登记和 Git 初始化的技术门禁已完成；按用户隔离的业务行为仍须按 user_isolation_guidance 验证。"
+                if state.get("persistent_data_isolation") == "Y"
+                else "源码复制、最小适配、AppHub 登记和 Git 初始化已完成。"
+            ),
         }
 
     def status(
@@ -345,7 +434,7 @@ class MigrationService:
         copy_manifest = (
             self._read_json(migration_dir / "copy-manifest.json", required=False) or {}
         )
-        return {
+        result = {
             "schema_version": MIGRATION_SCHEMA_VERSION,
             "migration_id": migration_key,
             "origin_type": project.get("origin_type"),
@@ -353,6 +442,7 @@ class MigrationService:
             "target_root": str(root),
             "phase": state.get("phase"),
             "status": state.get("status"),
+            "persistent_data_isolation": state.get("persistent_data_isolation", "N"),
             "startup_status": startup.get("status") or state.get("startup_status"),
             "adaptation_status": adaptation.get("status") or state.get("adaptation_status"),
             "delivery_ready": bool(state.get("delivery_ready")),
@@ -363,6 +453,187 @@ class MigrationService:
             "copied_file_count": copy_manifest.get("included_file_count", 0),
             "excluded_file_count": copy_manifest.get("excluded_file_count", 0),
             "state_path": str(migration_dir / "migration.json"),
+        }
+        assessment_file = state.get("assessment_file")
+        if isinstance(assessment_file, str) and assessment_file:
+            assessment_path = root / assessment_file
+            result["assessment_path"] = str(assessment_path)
+            result["assessment_needs_update"] = (
+                not assessment_path.is_file()
+                or hashlib.sha256(assessment_path.read_bytes()).hexdigest()
+                != state.get("assessment_sha256")
+            )
+        if state.get("persistent_data_isolation") == "Y":
+            result["legacy_data_disposition"] = state.get("legacy_data_disposition", "pending")
+            if result["legacy_data_disposition"] == "pending":
+                result["legacy_data_question"] = "源项目的旧业务数据迁移后由谁继承？"
+                result["legacy_data_choices"] = [
+                    {"code": "creator_only", "label": "仅创建人继承", "description": "旧数据只归创建人；其他成员从空数据开始。"},
+                    {"code": "none", "label": "全部不继承", "description": "所有成员从空数据开始；旧数据保留在本地副本。"},
+                ]
+                result["legacy_data_select_command"] = (
+                    f'opscli app migrate select-legacy-data --target "{root}" '
+                    '--disposition <code> --json'
+                )
+        result["follow_up"] = self._follow_up(root, state, startup, migration_dir)
+        if state.get("persistent_data_isolation") == "Y":
+            result["user_isolation_guidance"] = self._user_isolation_guidance(
+                root, state, startup, adaptation,
+            )
+        return result
+
+    def _follow_up(
+        self,
+        root: Path,
+        state: dict[str, Any],
+        startup: dict[str, Any],
+        migration_dir: Path,
+    ) -> dict[str, Any]:
+        """只根据当前迁移门禁返回创建人可直接回复的操作。"""
+        if not state.get("delivery_ready") or startup.get("status") != "ready":
+            return {
+                "stage": "continue_migration",
+                "actions": [{
+                    "code": "continue_migration",
+                    "reply": "继续完成当前迁移项目",
+                    "description": "由 Codex 在迁移目标副本中继续修复并核对数据隔离。",
+                }],
+            }
+
+        actions = [{
+            "code": "start_local",
+            "reply": "启动当前项目",
+            "description": "由 Codex 启动本地服务，返回实际预览地址供调试。",
+        }]
+        if (
+            state.get("persistent_data_isolation") == "Y"
+            and state.get("legacy_data_disposition", "pending") == "pending"
+        ):
+            return {"stage": "needs_legacy_decision", "actions": actions}
+        validation_path = migration_dir / "validation-manifest.json"
+        try:
+            validation = self._read_json(validation_path, required=False) or {}
+        except AppProjectError:
+            validation = {}
+        contracts = validation.get("contracts")
+        required = ("migration_integrity", "dual_runtime", "release_gate")
+        contracts_ready = isinstance(contracts, dict) and all(
+            isinstance(contracts.get(name), dict) and contracts[name].get("passed") is True
+            for name in required
+        )
+        expected = validation.get("release_fingerprint")
+        current = migration_release_fingerprint(root) if (
+            validation.get("release_ready") is True and contracts_ready
+            and isinstance(expected, dict) and isinstance(expected.get("sha256"), str)
+        ) else None
+        if current is not None and expected["sha256"] == current["sha256"]:
+            actions.append({
+                "code": "push",
+                "reply": "推送当前项目",
+                "description": "由 Codex 复核隔离与文件范围后推送；AppHub 随后自动构建发布。",
+            })
+            return {"stage": "ready_to_push", "actions": actions}
+
+        actions.append({
+            "code": "validate",
+            "reply": "继续验证当前迁移项目",
+            "description": "由 Codex 完成或更新迁移验证，满足推送门禁后再提示推送。",
+        })
+        return {"stage": "needs_validation", "actions": actions}
+
+    def _user_isolation_guidance(
+        self,
+        root: Path,
+        state: dict[str, Any],
+        startup: dict[str, Any],
+        adaptation: dict[str, Any],
+    ) -> dict[str, Any]:
+        """给按用户隔离的迁移副本返回可继续执行的项目级检查。"""
+        runtime_assets = adaptation.get("runtime_assets") or {}
+        snapshot_roots = (runtime_assets.get("detail") or {}).get("snapshot_roots") or []
+        public_root = root / "public"
+        detected_public_snapshots = (
+            (path.relative_to(root).as_posix() for path in public_root.rglob("data") if path.is_dir())
+            if public_root.is_dir() else ()
+        )
+        public_snapshots = sorted({
+            path for path in snapshot_roots if isinstance(path, str) and path
+        } | set(detected_public_snapshots))
+        data_locations = ["data"] if (root / "data").is_dir() else []
+        disposition = state.get("legacy_data_disposition", "pending")
+        inventory_action = {
+            "creator_only": "在目标副本盘点数据库、JSON、上传文件、缓存和公开快照，按已确认的‘仅创建人继承’处理旧数据；其他成员从空数据开始。",
+            "none": "在目标副本盘点数据库、JSON、上传文件、缓存和公开快照，按已确认的‘全部不继承’保留本地旧数据，不让线上成员读取。",
+        }.get(
+            disposition,
+            "在目标副本盘点数据库、JSON、上传文件、缓存和公开快照的用途与归属；与创建人确认旧数据归谁读取，不自动分配给其他成员。",
+        )
+        checks = adaptation.get("checks") or {}
+        blocking_checks = sorted(
+            key for key, passed in checks.items()
+            if passed is False and (key != "app_manifest_identity" or state.get("app_id"))
+        )
+        violations = ((adaptation.get("public_paths") or {}).get("detail") or {}).get("violations") or []
+        path_examples = list(dict.fromkeys(
+            item["file"] for item in violations
+            if isinstance(item, dict) and isinstance(item.get("file"), str)
+        ))[:5]
+        steps = [
+            {
+                "code": "inventory_data",
+                "action": inventory_action,
+            },
+            {
+                "code": "isolate_reads_and_writes",
+                "action": "从可信的 AppHub 网关身份确定当前访问者，将业务记录、快照、加工结果及刷新任务的读写限定到该用户；无可信身份时拒绝业务操作。",
+            },
+            {
+                "code": "public_snapshots",
+                "action": "检查公开目录和静态资源；需按用户隔离的旧快照改由私有存储与受控 API 提供，不让其他成员从公开 URL 取得。",
+            },
+            {
+                "code": "empty_user_state",
+                "action": "用至少两个不同访问者验证：旧数据的所有者可读取，其他成员无数据时页面可正常显示空状态，写入和刷新不会交叉。",
+            },
+        ]
+        if startup.get("status") != "ready":
+            steps.append({
+                "code": "startup",
+                "action": "核对 README 和实际入口，在目标副本补齐启动方式后执行 scan-startup；不要重新复制源目录。",
+            })
+        if blocking_checks:
+            check_labels = {
+                "startup_ready": "启动入口",
+                "gitignore_present": "Git 忽略规则",
+                "start_wrapper_present": "启动包装器",
+                "dockerfile_present": "生产 Dockerfile",
+                "runtime_adaptation_contract": "运行时适配",
+                "frontend_build_contract": "前端构建",
+                "public_path_contract": "浏览器资源与 API 相对路径",
+                "runtime_asset_contract": "运行时资源",
+                "app_manifest_identity": "应用身份",
+                "release_contract": "发布资产",
+            }
+            steps.append({
+                "code": "production_adaptation",
+                "action": "按 adaptation-manifest.json 修复未通过的生产适配检查："
+                + "、".join(check_labels.get(key, key) for key in blocking_checks) + "。",
+            })
+        steps.append({
+            "code": "verify_and_resume",
+            "action": "在原目标目录完成修改后执行 migrate resume，再运行 migrate verify 和迁移合同的定向业务一致性检查；全部通过前不推送。",
+        })
+        return {
+            "summary": "按用户隔离的业务行为需要在迁移目标副本继续实现和验证；平台隔离标记及 CLI 技术门禁不能代替项目级验收。",
+            "business_isolation_verified_by_cli": False,
+            "data_locations": data_locations,
+            "public_snapshot_locations": public_snapshots,
+            "blocking_checks": blocking_checks,
+            "public_path_examples": path_examples,
+            "next_steps": steps,
+            "scan_startup_command": f'opscli app migrate scan-startup --target "{root}" --json',
+            "resume_command": f'opscli app migrate resume --target "{root}" --json',
+            "verify_command": f'opscli app migrate verify --target "{root}" --json',
         }
 
     def scan_startup(
@@ -416,11 +687,10 @@ class MigrationService:
         public_paths = inspect_migration_public_paths(root)
         runtime_assets = inspect_migration_runtime_assets(root)
         copy_baseline_verified = state.get("phase") == "push_ready"
+        source_unchanged, source_runtime_changed = self._source_changes(source, copy_manifest)
         checks = {
             "source_exists": source.is_dir(),
-            "source_unchanged": source.is_dir() and self._fingerprint_files(
-                source, copy_manifest.get("included_files")
-            ) == copy_manifest.get("source_fingerprint"),
+            "source_unchanged": source_unchanged,
             "target_independent": (
                 source != root
                 and source not in root.parents
@@ -453,6 +723,7 @@ class MigrationService:
             **self.status(root, migration_id=migration_key),
             "passed": passed,
             "checks": checks,
+            "source_runtime_changed": source_runtime_changed,
             "frontend_build": frontend_build,
             "public_paths": public_paths,
             "runtime_assets": runtime_assets,
@@ -1395,6 +1666,12 @@ class MigrationService:
         state = self._read_json(migration_dir / "migration.json", required=True) or {}
         if state.get("migration_id") != migration_key:
             raise AppProjectError("APP-MIGRATION-STATE", "迁移状态中的 migration_id 不一致。")
+        assessment_file = state.get("assessment_file")
+        if assessment_file is not None and assessment_file not in {
+            "MIGRATION_ASSESSMENT.md",
+            f"MIGRATION_ASSESSMENT-{migration_key}.md",
+        }:
+            raise AppProjectError("APP-MIGRATION-STATE", "迁移评估文件名不合法。")
         return root, state, project
 
     def _validate_roots(self, source: Path, target: Path) -> None:
@@ -1446,7 +1723,26 @@ class MigrationService:
 
     def _write_state(self, root: Path, migration_id: str, state: dict[str, Any]) -> None:
         state["updated_at"] = _now()
+        self._refresh_assessment(root, state)
         self._write_json(self._migration_dir(root, migration_id) / "migration.json", state)
+
+    def _refresh_assessment(self, root: Path, state: dict[str, Any]) -> None:
+        relative = state.get("assessment_file")
+        if not isinstance(relative, str) or not relative:
+            return
+        path = root / relative
+        if path.exists():
+            previous = state.get("assessment_sha256")
+            current = hashlib.sha256(path.read_bytes()).hexdigest()
+            if previous != current:
+                return
+        copy_manifest = self._read_json(
+            self._migration_dir(root, state["migration_id"]) / "copy-manifest.json",
+            required=False,
+        ) or {}
+        content = render_migration_assessment(state, copy_manifest)
+        self._write_text(path, content)
+        state["assessment_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
     def _read_json(self, path: Path, *, required: bool) -> dict[str, Any] | None:
         if not path.is_file():
@@ -1554,6 +1850,33 @@ class MigrationService:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             entries.append(f"{relative.as_posix()}|{digest}")
         return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+
+    def _source_changes(
+        self, source: Path, copy_manifest: dict[str, Any],
+    ) -> tuple[bool, list[str]]:
+        """运行数据变化留给切换同步处理，源码变化仍阻断交付。"""
+        included = copy_manifest.get("included_files")
+        hashes = copy_manifest.get("file_hashes")
+        if not source.is_dir() or not isinstance(included, list) or not isinstance(hashes, dict):
+            return False, []
+        source_unchanged = True
+        runtime_changed: list[str] = []
+        for relative in included:
+            if not isinstance(relative, str) or relative not in hashes:
+                return False, runtime_changed
+            path = source / relative
+            matches = (
+                path.is_file()
+                and not path.is_symlink()
+                and hashlib.sha256(path.read_bytes()).hexdigest() == hashes[relative]
+            )
+            if matches:
+                continue
+            if self._is_sensitive(Path(relative)):
+                runtime_changed.append(relative)
+            else:
+                source_unchanged = False
+        return source_unchanged, runtime_changed
 
     def _copied_files_match(
         self,

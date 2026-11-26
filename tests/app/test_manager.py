@@ -321,6 +321,7 @@ def test_create_only_creates_and_binds_application(tmp_path: Path) -> None:
     _write_manifest(tmp_path)
 
     result = manager.create_app("新看板", path=tmp_path)
+    assert not (tmp_path / "MIGRATION_ASSESSMENT.md").exists()
 
     assert len(client.create_payloads) == 1
 
@@ -1199,6 +1200,31 @@ def test_migration_push_requires_validation_manifest(tmp_path: Path) -> None:
     assert git.init_calls == git.push_calls == []
 
 
+def test_user_isolation_migration_push_requires_legacy_data_decision(tmp_path: Path) -> None:
+    client = FakeClient()
+    BindingStore().save(
+        tmp_path,
+        SiteBinding.from_app_detail("销售看板", client.apps["Ab123"]).migrated(
+            apphub_url=client.api_base_url
+        ),
+    )
+    _write_migration_gate(tmp_path)
+    state_path = tmp_path / ".opscli" / "migration" / "migration-manager" / "migration.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["persistent_data_isolation"] = "Y"
+    state["legacy_data_disposition"] = "pending"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    _write_manifest(tmp_path, app_id="Ab123", title="销售看板", include_runtime=False)
+    _write_migration_validation(tmp_path)
+    git = FakeGit()
+
+    with pytest.raises(AppProjectError) as caught:
+        _manager(client, git).push(tmp_path, message="迁移交付")
+
+    assert caught.value.code == "APP-MIGRATION-LEGACY-DATA"
+    assert git.push_calls == []
+
+
 def test_migration_push_rejects_failed_validation_contract(tmp_path: Path) -> None:
     client = FakeClient()
     BindingStore().save(
@@ -1412,6 +1438,39 @@ def test_pending_create_rejects_changed_isolation_choice(tmp_path: Path) -> None
     with pytest.raises(AppProjectError) as caught:
         _manager(client, FakeGit()).create_app("新应用", path=tmp_path, persistent_data_isolation="N")
     assert caught.value.code == "APP-CREATE-CONFLICT"
+
+
+def test_abandon_uncreated_request_archives_intent_and_allows_new_choice(tmp_path: Path) -> None:
+    client = FakeClient()
+    original_create = client.create_app
+    client.create_app = lambda payload: (_ for _ in ()).throw(TimeoutError("发送失败"))
+    manager = _manager(client, FakeGit())
+    with pytest.raises(AppProjectError):
+        manager.create_app("新应用", path=tmp_path, persistent_data_isolation="Y")
+
+    with pytest.raises(AppProjectError) as unconfirmed:
+        manager.abandon_creation("新应用", path=tmp_path, confirmed_not_created=False)
+    assert unconfirmed.value.code == "APP-CREATE-NOT-CONFIRMED"
+    assert (tmp_path / ".opscli" / "creation.json").exists()
+
+    result = manager.abandon_creation("新应用", path=tmp_path, confirmed_not_created=True)
+    assert not (tmp_path / ".opscli" / "creation.json").exists()
+    assert Path(result["archive_path"]).is_file()
+    assert len(client.create_payloads) == 0
+
+    client.create_app = original_create
+    created = manager.create_app("新应用", path=tmp_path, persistent_data_isolation="N")
+    assert created["app_id"]
+    assert client.create_payloads[0]["persistent_data_isolation"] == "N"
+
+
+def test_abandon_creation_rejects_existing_binding(tmp_path: Path) -> None:
+    client = FakeClient()
+    manager = _manager(client, FakeGit())
+    manager.create_app("新应用", path=tmp_path)
+    with pytest.raises(AppProjectError) as caught:
+        manager.abandon_creation("新应用", path=tmp_path, confirmed_not_created=True)
+    assert caught.value.code == "APP-ALREADY-BOUND"
 
 
 def test_successful_new_directories_same_slug_create_distinct_apps(tmp_path: Path) -> None:

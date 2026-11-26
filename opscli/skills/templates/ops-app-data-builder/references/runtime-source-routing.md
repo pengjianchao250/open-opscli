@@ -89,7 +89,7 @@ OPS 原始数据和基于 OPS 的加工结果如果持久化，必须写入带 `
 
 使用 `$ops-keepa` 验证正式场景、参数和少量返回样本。场景列表只用于合同验证或新增场景确认，不生成页面运行时动态场景发现逻辑。
 
-验证结果必须记录精确 `response_shape` 与脱敏 `shape_evidence`。商品场景的正式记录路径是 `$.data.data[*]`，记录类型是 `object`；页面需要的标题、当前价格和 BSR 分别绑定在线观察到的 `title`、`currentAmazonPrice`、`currentSalesRank`，不得继续按旧项目的 `data.products` 或相似字段猜测。
+验证结果必须记录精确 `response_shape` 与脱敏 `shape_evidence`。AppHub Keepa 请求在顶层使用 `view="raw"`、`export_format="json"`；商品场景在未显式指定时补 `params.aplus=true`，正式记录路径是 `$.data.products[*]`，记录类型是 `object`，任务信息在 `$.meta`。页面字段必须绑定在线观察到的原始字段；`currentAmazonPrice` 等旧格式化派生字段不属于 raw 合同。其他场景按各自上游结构固化路径，不假定都有 `products`。
 
 ### 4.2 运行期
 
@@ -111,9 +111,9 @@ Client 必须：
 - HTTP 200 且 `success=false` 仍按失败处理。
 - 按 `error.code` 分支，不解析 message 文本。
 - 为请求设置显式超时，只对幂等且允许重试的上游失败做有限重试。
-- 以规范化后的 `scenario + site + params` 生成 `request_hash`；`job_id`、`wait`、`force`、`reserve_tokens`、凭证和用户身份不进入哈希。
+- 以实际发送的规范化 `scenario + site + params + view` 及快照合同版本生成 `request_hash`，避免旧主表快照与 raw 快照共用键；`job_id`、`wait`、`force`、`reserve_tokens`、凭证和用户身份不进入哈希。
 
-Keepa 可以实时调用，也可以按新鲜度写入 `third_party_source_snapshot`。HTTP 状态和 `success` 成功后，必须先按合同提取记录、投影页面字段并校验全部 `required_business_roles`；只有 `validate_before_snapshot` 通过才执行 `UPSERT`。成功响应通过 `UNIQUE(owner_user_id, provider, request_hash)` 保存为当前用户私有快照。只有同一用户较新的 `source_fetched_at` 可以覆盖，路径或字段漂移按 `degraded_preserve_snapshot` 处理，不得清空该用户最后有效快照。
+Keepa 可以实时调用，也可以按新鲜度写入 `third_party_source_snapshot`。HTTP 状态和 `success` 成功后，先保留完整 `body.data` 业务对象，再按合同提取记录、投影页面字段并校验全部 `required_business_roles`；只有 `validate_before_snapshot` 通过才执行 `UPSERT`，且不能只保存投影字段。成功响应通过 `UNIQUE(owner_user_id, provider, request_hash)` 保存为当前用户私有快照。只有同一用户较新的 `source_fetched_at` 可以覆盖，路径或字段漂移按 `degraded_preserve_snapshot` 处理，不得清空该用户最后有效快照。
 
 ## 5. SellerSprite
 

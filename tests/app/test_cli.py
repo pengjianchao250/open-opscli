@@ -24,6 +24,7 @@ def test_app_exposes_expected_commands() -> None:
 
     assert set(app_command.list_commands(None)) == {
         "create",
+            "abandon-create",
         "ensure-git",
         "clone-template",
         "init",
@@ -38,6 +39,8 @@ def test_app_exposes_expected_commands() -> None:
         "start",
         "status",
         "resume",
+            "select-isolation",
+        "select-legacy-data",
         "scan-startup",
         "verify",
         "convert-legacy",
@@ -79,6 +82,75 @@ def test_healthy_deployment_text_shows_preview_address(capsys) -> None:
     assert capsys.readouterr().out.strip() == f"预览地址：{url}"
 
 
+def test_migration_text_shows_user_isolation_next_steps_only_when_present(capsys) -> None:
+    _emit({
+        "success": True,
+        "command": "app migrate status",
+        "data": {
+            "persistent_data_isolation": "Y",
+            "user_isolation_guidance": {
+                "summary": "需要核查目标副本的数据读写隔离。",
+                "data_locations": ["data"],
+                "public_snapshot_locations": ["public/report/data"],
+                "next_steps": [{"code": "inventory_data", "action": "盘点业务数据归属。"}],
+                "resume_command": 'opscli app migrate resume --target "target" --json',
+                "verify_command": 'opscli app migrate verify --target "target" --json',
+            },
+        },
+    }, json_output=False)
+    output = capsys.readouterr().out
+    assert "需要核查目标副本的数据读写隔离。" in output
+    assert "1. 盘点业务数据归属。" in output
+    assert "检测到的本地数据目录：data" in output
+    assert "检测到的公开快照目录：public/report/data" in output
+    assert 'opscli app migrate resume --target "target" --json' in output
+    assert 'opscli app migrate verify --target "target" --json' in output
+
+    _emit({
+        "success": True,
+        "command": "app create",
+        "data": {"persistent_data_isolation": "N"},
+    }, json_output=False)
+    assert "盘点业务数据归属" not in capsys.readouterr().out
+
+
+def test_migration_text_shows_only_available_follow_up_replies(capsys) -> None:
+    _emit({
+        "success": True, "command": "app migrate status",
+        "data": {"follow_up": {"stage": "needs_validation", "actions": [
+            {"reply": "启动当前项目", "description": "在本地预览和调试。"},
+            {"reply": "继续验证当前迁移项目", "description": "继续完成验证。"},
+        ]}},
+    }, json_output=False)
+    output = capsys.readouterr().out
+    assert "可回复 `启动当前项目`" in output
+    assert "可回复 `继续验证当前迁移项目`" in output
+    assert "推送当前项目" not in output
+
+    _emit({
+        "success": True, "command": "app create",
+        "data": {"follow_up": {"actions": [{"reply": "推送当前项目"}]}},
+    }, json_output=False)
+    assert "推送当前项目" not in capsys.readouterr().out
+
+
+def test_migration_text_shows_only_two_legacy_data_choices(capsys) -> None:
+    _emit({
+        "success": True, "command": "app migrate status",
+        "data": {
+            "legacy_data_question": "源项目的旧业务数据迁移后由谁继承？",
+            "legacy_data_choices": [
+                {"code": "creator_only", "label": "仅创建人继承", "description": "其他成员从空数据开始。"},
+                {"code": "none", "label": "全部不继承", "description": "旧数据留在本地。"},
+            ],
+        },
+    }, json_output=False)
+    output = capsys.readouterr().out
+    assert "仅创建人继承" in output
+    assert "全部不继承" in output
+    assert "指定成员" not in output
+
+
 def test_failed_deployment_text_lists_two_independent_files(capsys) -> None:
     _emit({
         "success": True, "data": {"deployment": {
@@ -97,12 +169,13 @@ def test_migrate_start_forwards_paths_and_id(monkeypatch) -> None:
     captured = {}
 
     class FakeMigrationService:
-        def start(self, source, target_root, *, app_name=None, migration_id=None):
+        def start(self, source, target_root, *, app_name=None, migration_id=None, persistent_data_isolation="N"):
             captured.update(
                 source=source,
                 target_root=target_root,
                 app_name=app_name,
                 migration_id=migration_id,
+                persistent_data_isolation=persistent_data_isolation,
             )
             return {"migration_id": migration_id, "phase": "initialized"}
 
@@ -124,6 +197,8 @@ def test_migrate_start_forwards_paths_and_id(monkeypatch) -> None:
             "项目十部-v31",
             "--migration-id",
             "migration-demo",
+            "--persistent-data-isolation",
+            "Y",
             "--json",
         ],
     )
@@ -133,7 +208,80 @@ def test_migrate_start_forwards_paths_and_id(monkeypatch) -> None:
     assert str(captured["target_root"]) == "target"
     assert captured["app_name"] == "项目十部-v31"
     assert captured["migration_id"] == "migration-demo"
+    assert captured["persistent_data_isolation"] == "Y"
     assert _json_output(result.output)["command"] == "app migrate start"
+
+
+def test_migrate_start_requires_isolation_choice() -> None:
+    result = CliRunner().invoke(
+        app, ["app", "migrate", "start", "--source", "legacy", "--json"],
+    )
+    assert result.exit_code != 0
+    assert "--persistent-data-isolation" in result.output
+
+
+def test_migrate_select_isolation_forwards_choice(monkeypatch) -> None:
+    captured = {}
+
+    class FakeMigrationService:
+        def select_isolation(self, target, *, persistent_data_isolation, migration_id=None):
+            captured.update(target=target, isolation=persistent_data_isolation)
+            return {"persistent_data_isolation": persistent_data_isolation}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("opscli.app.commands.cli.MigrationService", FakeMigrationService)
+    result = CliRunner().invoke(
+        app,
+        ["app", "migrate", "select-isolation", "--target", "target",
+         "--persistent-data-isolation", "Y", "--json"],
+    )
+    assert result.exit_code == 0
+    assert str(captured["target"]) == "target"
+    assert captured["isolation"] == "Y"
+
+
+def test_migrate_select_legacy_data_forwards_decision(monkeypatch) -> None:
+    captured = {}
+
+    class FakeMigrationService:
+        def select_legacy_data(self, target, *, disposition, migration_id=None):
+            captured.update(target=target, disposition=disposition)
+            return {"legacy_data_disposition": disposition}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("opscli.app.commands.cli.MigrationService", FakeMigrationService)
+    result = CliRunner().invoke(app, [
+        "app", "migrate", "select-legacy-data", "--target", "target",
+        "--disposition", "creator_only", "--json",
+    ])
+    assert result.exit_code == 0
+    assert captured == {"target": Path("target"), "disposition": "creator_only"}
+
+
+def test_abandon_create_requires_explicit_no_app_confirmation(monkeypatch) -> None:
+    captured = {}
+
+    class FakeManager:
+        def abandon_creation(self, app_name, *, path, confirmed_not_created):
+            captured.update(name=app_name, path=path, confirmed=confirmed_not_created)
+            return {"archive_path": "archived.json"}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("opscli.app.commands.cli.AppManager", FakeManager)
+    missing = CliRunner().invoke(app, ["app", "abandon-create", "新应用", "--path", "target"])
+    assert missing.exit_code != 0
+    result = CliRunner().invoke(
+        app, ["app", "abandon-create", "新应用", "--path", "target",
+              "--confirmed-not-created", "--json"],
+    )
+    assert result.exit_code == 0
+    assert captured == {"name": "新应用", "path": Path("target"), "confirmed": True}
 
 
 def test_migrate_verify_returns_stable_error_envelope(monkeypatch) -> None:
