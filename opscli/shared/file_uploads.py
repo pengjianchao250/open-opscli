@@ -7,16 +7,21 @@ import mimetypes
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from opscli.auth import AuthClient, OPS_URL
+from opscli.auth.domain.exceptions import TokenFetchError
 from opscli.mcp.context import get_mcp_request_headers
 from opscli.shared.exceptions import RemoteError
 from opscli.shared.http import extract_error_message
+
+_logger = logging.getLogger("opscli.file_uploads")
 
 
 ENV_FILE_UPLOAD_ENDPOINT = "OPSCLI_FILE_UPLOAD_ENDPOINT"
@@ -95,6 +100,46 @@ class FileUploadBadJsonError(FileUploadError):
     code = "FILE_UPLOAD_BAD_JSON"
 
 
+def is_upload_auth_error(exc: BaseException) -> bool:
+    """判断异常链中是否包含可通过刷新 OPS 凭证恢复的认证错误。"""
+    current: BaseException | None = exc
+    visited: set[int] = set()
+    while current is not None and id(current) not in visited:
+        visited.add(id(current))
+        if isinstance(current, FileUploadHttpError) and current.status_code in {401, 403}:
+            return True
+        if isinstance(current, FileUploadBusinessError) and str(current.business_code) in {"401", "407"}:
+            return True
+        if isinstance(current, TokenFetchError) and getattr(current, "status_code", None) in {401, 403}:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def sanitize_upload_error(exc: BaseException) -> dict[str, Any]:
+    """生成脱敏后的上传错误字典，供任务落盘与服务端日志复用。"""
+    if isinstance(exc, FileUploadError):
+        payload: dict[str, Any] = {
+            "code": exc.code,
+            "message": str(exc),
+        }
+        if exc.status_code is not None:
+            payload["status_code"] = exc.status_code
+        business_code = getattr(exc, "business_code", None)
+        if business_code is not None:
+            payload["business_code"] = business_code
+        return payload
+
+    payload = {
+        "code": type(exc).__name__,
+        "message": _safe_upload_message(str(exc)),
+    }
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        payload["status_code"] = status_code
+    return payload
+
+
 @dataclass(frozen=True)
 class FileUploadResult:
     """文件上传结果。"""
@@ -116,6 +161,7 @@ class FileUploadClient:
         auth_client: AuthClient | None = None,
         jwt: str | None = None,
         session_id: str | None = None,
+        auth_refresher: Callable[[], tuple[str | None, str | None]] | None = None,
     ) -> None:
         self.endpoint = endpoint or os.getenv(ENV_FILE_UPLOAD_ENDPOINT) or DEFAULT_ENDPOINT
         self.file_field = file_field or os.getenv(ENV_FILE_UPLOAD_FIELD) or DEFAULT_FILE_FIELD
@@ -124,6 +170,7 @@ class FileUploadClient:
         self.auth_client = auth_client or AuthClient()
         self.jwt = jwt
         self.session_id = session_id
+        self.auth_refresher = auth_refresher
 
     @property
     def enabled(self) -> bool:
@@ -139,10 +186,75 @@ class FileUploadClient:
         metadata: dict[str, Any] | None = None,
         filename: str | None = None,
     ) -> FileUploadResult:
-        """上传文件并返回远端下载链接。"""
+        """上传文件并返回远端下载链接；遇到认证失效时尝试刷新凭证并重试一次。"""
+        file_path = Path(path)
+        upload_filename = filename or file_path.name
+        try:
+            return self._upload_once(
+                file_path,
+                purpose=purpose,
+                folder=folder,
+                public=public,
+                metadata=metadata,
+                upload_filename=upload_filename,
+            )
+        except Exception as exc:
+            final_exc: Exception = exc
+            if is_upload_auth_error(exc):
+                refresher = self._resolve_auth_refresher()
+                if refresher is not None:
+                    old_auth = (self.session_id, self.jwt)
+                    refreshed_auth: tuple[str | None, str | None] = (None, None)
+                    try:
+                        refreshed_auth = refresher()
+                    except Exception as refresh_exc:  # noqa: BLE001 刷新失败时保留原始认证错误
+                        _logger.warning(
+                            "[FILE-UPLOAD] auth_refresh_failed purpose=%s filename=%s error=%s",
+                            purpose,
+                            upload_filename,
+                            sanitize_upload_error(refresh_exc),
+                        )
+                    new_sid, new_jwt = refreshed_auth
+                    if (new_sid or new_jwt) and (new_sid, new_jwt) != old_auth:
+                        _logger.info(
+                            "[FILE-UPLOAD] auth_refreshed_retrying purpose=%s filename=%s",
+                            purpose,
+                            upload_filename,
+                        )
+                        self.session_id = new_sid
+                        self.jwt = new_jwt
+                        try:
+                            return self._upload_once(
+                                file_path,
+                                purpose=purpose,
+                                folder=folder,
+                                public=public,
+                                metadata=metadata,
+                                upload_filename=upload_filename,
+                            )
+                        except Exception as retry_exc:
+                            final_exc = retry_exc
+            _logger.warning(
+                "[FILE-UPLOAD] upload_failed purpose=%s filename=%s error=%s",
+                purpose,
+                upload_filename,
+                sanitize_upload_error(final_exc),
+            )
+            raise final_exc
+
+    def _upload_once(
+        self,
+        file_path: Path,
+        *,
+        purpose: str,
+        folder: str | None,
+        public: str | None,
+        metadata: dict[str, Any] | None,
+        upload_filename: str,
+    ) -> FileUploadResult:
+        """执行单次文件上传（含网关类瞬时状态重试）。"""
         if not self.endpoint:
             raise FileUploadError(f"缺少 {ENV_FILE_UPLOAD_ENDPOINT}")
-        file_path = Path(path)
         if not file_path.exists():
             raise FileUploadError(f"上传文件不存在：{file_path}")
 
@@ -150,7 +262,6 @@ class FileUploadClient:
         upload_folder = folder or self.folder
         upload_public = public or self.public
         mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-        upload_filename = filename or file_path.name
 
         response = self._post_with_retry(
             file_path,
@@ -168,6 +279,15 @@ class FileUploadClient:
         if not url:
             raise FileUploadBadJsonError("文件上传响应缺少下载链接", status_code=response.status_code)
         return FileUploadResult(url=url, raw=payload)
+
+    def _resolve_auth_refresher(self) -> Callable[[], tuple[str | None, str | None]] | None:
+        if self.auth_refresher is not None:
+            return self.auth_refresher
+        if _has_mcp_api_key(get_mcp_request_headers()):
+            from opscli.mcp.ops_credentials import reauth_ops_upload_auth_sync
+
+            return reauth_ops_upload_auth_sync
+        return None
 
     def _post_with_retry(
         self,

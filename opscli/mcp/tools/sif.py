@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth
+
 from .export_fallback import attach_json_data_fallback, has_file_upload_failure
 from .helpers import _err, _get_auth_pair, _ok, _parse_json_arg
 
@@ -72,7 +74,11 @@ async def sif_run(
     jwt: str | None = None,
 ) -> dict:
     """Run a Sif feature and return generated XLSX export links."""
-    sid, jw = _get_auth_pair("ops", session_id, jwt)
+    sid, jw = await resolve_ops_upload_auth(
+        provided_session=session_id,
+        provided_jwt=jwt,
+        fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+    )
     call_params = {
         "feature": feature,
         "asin": asin,

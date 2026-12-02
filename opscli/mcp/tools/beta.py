@@ -18,6 +18,8 @@ from opscli.beta.canopy.domain.models import CanopyScenarioRequest
 from opscli.beta.canopy.services import CanopyApiManager
 from opscli.beta.canopy.services.api_manager import request_canopy_api
 
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth
+
 from .export_fallback import attach_json_data_fallback, build_export_payload_with_fallback
 from .helpers import _err, _get_auth_pair, _ok, _parse_json_arg
 
@@ -260,7 +262,11 @@ async def beta_canopy_run(
         query_params = _normalize_scenario_params(normalized_scenario, query_params)
         call_params["params"] = query_params
         _validate_required_params(normalized_scenario, meta, query_params)
-        sid, jw = _get_auth_pair("ops", session_id, jwt)
+        sid, jw = await resolve_ops_upload_auth(
+            provided_session=session_id,
+            provided_jwt=jwt,
+            fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+        )
 
         attempted_account_ids: set[int] = set()
         last_credential_error: CanopyApiError | None = None

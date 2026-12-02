@@ -615,3 +615,90 @@ def test_keepa_history_normalizes_site_and_scenario_param_aliases(monkeypatch):
 def test_keepa_history_site_aliases_treat_gb_and_uk_as_one_domain():
     assert set(keepa_tools._history_site_aliases("UK")) == {"GB", "2"}
     assert set(keepa_tools._history_site_aliases("GB")) == {"UK", "2"}
+
+
+def test_keepa_run_resolves_ops_upload_auth_in_mcp_mode(monkeypatch):
+    from opscli.mcp import ops_credentials
+    from opscli.mcp.context import mcp_request_ctx
+
+    captured = {}
+
+    async def fake_ensure(**kwargs):
+        captured["ensure_kwargs"] = kwargs
+        return ops_credentials.OpsCredentialBinding(
+            credential_scope="scope",
+            user_email="user@example.com",
+            session_id="fresh-sid",
+            jwt="fresh-jwt",
+        )
+
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", fake_ensure)
+    monkeypatch.setattr("opscli.keepa.services.KeepaApiManager", DummyManager)
+
+    token = mcp_request_ctx.set({"api_key": "mcp-keepa-key"})
+    try:
+        result = _run(
+            keepa_tools.keepa_run(
+                scenario="product",
+                site="US",
+                params={"asin": "B0088PUEPK"},
+                export_format="json",
+            )
+        )
+    finally:
+        mcp_request_ctx.reset(token)
+
+    assert result["success"] is True
+    assert captured["ensure_kwargs"]["require_jwt"] is True
+    assert DummyManager.init_kwargs["session_id"] == "fresh-sid"
+    assert DummyManager.init_kwargs["jwt"] == "fresh-jwt"
+
+
+def test_keepa_run_skips_ops_upload_auth_in_rest_api_mode(monkeypatch):
+    async def unexpected_resolve(**kwargs):
+        raise AssertionError("REST API 模式不上传文件，不应解析 OPS 上传凭证")
+
+    monkeypatch.setattr(keepa_tools, "resolve_ops_upload_auth", unexpected_resolve)
+    monkeypatch.setattr("opscli.keepa.services.KeepaApiManager", DummyManager)
+
+    mode_token = keepa_tools._KEEPA_API_MODE.set(True)
+    try:
+        result = _run(
+            keepa_tools.keepa_run(
+                scenario="product",
+                site="US",
+                params={"asin": "B0088PUEPK"},
+            )
+        )
+    finally:
+        keepa_tools._KEEPA_API_MODE.reset(mode_token)
+
+    assert result["success"] is True
+    assert DummyManager.init_kwargs["session_id"] is None
+    assert DummyManager.init_kwargs["jwt"] is None
+
+
+def test_keepa_run_continues_when_ops_upload_auth_fails(monkeypatch):
+    from opscli.mcp import ops_credentials
+    from opscli.mcp.context import mcp_request_ctx
+
+    async def broken_ensure(**kwargs):
+        raise ops_credentials.OpsCredentialBindingError("auth backend unavailable")
+
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", broken_ensure)
+    monkeypatch.setattr(keepa_tools, "_get_auth_pair", lambda system, sid, jwt: (None, None))
+    monkeypatch.setattr("opscli.keepa.services.KeepaApiManager", DummyManager)
+
+    token = mcp_request_ctx.set({"api_key": "mcp-keepa-key"})
+    try:
+        result = _run(
+            keepa_tools.keepa_run(
+                scenario="product",
+                site="US",
+                params={"asin": "B0088PUEPK"},
+            )
+        )
+    finally:
+        mcp_request_ctx.reset(token)
+
+    assert result["success"] is True

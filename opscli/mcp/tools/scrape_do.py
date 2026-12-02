@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth
 from opscli.skills.packaging import get_builtin_templates_dir
 
 from .export_fallback import attach_json_data_fallback, build_export_payload_with_fallback
@@ -65,7 +66,11 @@ async def scrape_do_run(
         "timeout_seconds": timeout_seconds,
     }
     try:
-        sid, jw = _get_auth_pair("ops", session_id, jwt)
+        sid, jw = await resolve_ops_upload_auth(
+            provided_session=session_id,
+            provided_jwt=jwt,
+            fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+        )
         from opscli.scrape_do.domain.models import ScrapeDoScenarioRequest
         from opscli.scrape_do.services import ScrapeDoApiManager
 

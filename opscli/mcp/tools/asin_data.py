@@ -14,6 +14,8 @@ import json
 import time
 from pathlib import Path
 
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth
+
 from .helpers import _err, _get_auth_pair, _get_credential_dir, _ok, _parse_json_arg
 
 
@@ -166,7 +168,11 @@ async def asin_data_live_data(
         from opscli.mcp.asin_data_limit import acquire_asin_data_slot
 
         slot = await acquire_asin_data_slot()
-        sid, jw = _get_auth_pair("ops", session_id, jwt)
+        sid, jw = await resolve_ops_upload_auth(
+            provided_session=session_id,
+            provided_jwt=jwt,
+            fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+        )
         auth_client = _build_auth_client(sid, jw, polaris_jwt)
 
         from opscli.asin_data.services.bi_report_data import AsinBiReportDataClient
@@ -283,7 +289,11 @@ async def asin_data_category_top(
         "run_id": run_id,
     }
     try:
-        sid, jw = _get_auth_pair("ops", session_id, jwt)
+        sid, jw = await resolve_ops_upload_auth(
+            provided_session=session_id,
+            provided_jwt=jwt,
+            fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+        )
         auth_client = _build_auth_client(sid, jw, polaris_jwt)
 
         from opscli.asin_data.services.bi_report_data import AsinBiReportDataClient

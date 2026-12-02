@@ -17,6 +17,7 @@ from opscli.amazon_rufus.domain.mcp_models import (
     RufusWatchLoginRequest,
 )
 from opscli.amazon_rufus.services.mcp_manager import RufusMcpManager
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth_sync
 
 from .helpers import _err, _get_auth_pair, _get_credential_dir, _ok
 
@@ -320,7 +321,9 @@ def _rufus_mcp_manager_for_current_request(*, resolve_upload_auth: bool = False)
     credential_dir = _get_credential_dir()
     if resolve_upload_auth:
         # 与 ASIN Data 共用凭证对解析；只在获取并上传报告时读取，避免影响本地偏好操作。
-        session_id, jwt = _get_auth_pair("ops")
+        session_id, jwt = resolve_ops_upload_auth_sync(
+            fallback=lambda: _get_auth_pair("ops"),
+        )
         return RufusMcpManager.for_current_request(
             credential_dir=credential_dir, jwt=jwt, session_id=session_id,
         )

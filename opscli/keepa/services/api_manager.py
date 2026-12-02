@@ -49,7 +49,11 @@ from opscli.keepa.search_insights_formatter import (
 )
 from opscli.keepa.seller_formatter import FormattedSellerExport, format_seller_export
 from opscli.keepa.time import add_keepa_time_conversions
-from opscli.shared.file_uploads import FileUploadClient, FileUploadError
+from opscli.shared.file_uploads import (
+    FileUploadClient,
+    FileUploadError,
+    sanitize_upload_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -862,22 +866,31 @@ def _upload_export_if_enabled(
         )
         export.url = upload.url
     except FileUploadError as exc:
+        error_payload = sanitize_upload_error(exc)
+        logger.warning(
+            "[KEEPA-UPLOAD] file_upload_failed job_id=%s error=%s",
+            job_id,
+            error_payload,
+        )
         warnings.append(
             {
                 "stage": "file_upload",
                 "message": "导出文件上传失败，已保留服务端本地文件",
-                "error": exc.to_dict(),
+                "error": error_payload,
             }
         )
     except Exception as exc:
+        error_payload = sanitize_upload_error(exc)
+        logger.warning(
+            "[KEEPA-UPLOAD] file_upload_failed job_id=%s error=%s",
+            job_id,
+            error_payload,
+        )
         warnings.append(
             {
                 "stage": "file_upload",
                 "message": "导出文件上传失败，已保留服务端本地文件",
-                "error": {
-                    "code": type(exc).__name__,
-                    "message": str(exc),
-                },
+                "error": error_payload,
             }
         )
 

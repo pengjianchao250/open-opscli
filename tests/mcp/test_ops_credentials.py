@@ -571,3 +571,130 @@ def test_default_path_still_skips_login_for_valid_session(monkeypatch, tmp_path)
     binding = asyncio.run(ops_credentials.ensure_ops_credentials())
 
     assert binding.session_id == "isolated-session"
+
+
+def test_resolve_ops_upload_auth_uses_ensure_with_require_jwt_in_remote_mode(monkeypatch):
+    from opscli.mcp import ops_credentials
+
+    captured = {}
+
+    async def fake_ensure(**kwargs):
+        captured.update(kwargs)
+        return ops_credentials.OpsCredentialBinding(
+            credential_scope="scope",
+            user_email="user@example.com",
+            session_id="ensured-sid",
+            jwt="ensured-jwt",
+        )
+
+    monkeypatch.setattr(ops_credentials, "get_current_api_key", lambda: "mcp-api-key")
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", fake_ensure)
+
+    sid, jwt = asyncio.run(
+        ops_credentials.resolve_ops_upload_auth(
+            provided_session="old-sid",
+            provided_jwt="old-jwt",
+            fallback=lambda: ("fallback-sid", "fallback-jwt"),
+        )
+    )
+
+    assert (sid, jwt) == ("ensured-sid", "ensured-jwt")
+    assert captured == {
+        "provided_session": "old-sid",
+        "provided_jwt": "old-jwt",
+        "require_jwt": True,
+    }
+
+
+def test_resolve_ops_upload_auth_falls_back_when_ensure_fails(monkeypatch):
+    from opscli.mcp import ops_credentials
+
+    async def broken_ensure(**kwargs):
+        raise ops_credentials.OpsCredentialBindingError("backend down")
+
+    monkeypatch.setattr(ops_credentials, "get_current_api_key", lambda: "mcp-api-key")
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", broken_ensure)
+
+    sid, jwt = asyncio.run(
+        ops_credentials.resolve_ops_upload_auth(
+            fallback=lambda: ("fallback-sid", "fallback-jwt"),
+        )
+    )
+
+    assert (sid, jwt) == ("fallback-sid", "fallback-jwt")
+
+
+def test_resolve_ops_upload_auth_uses_fallback_without_mcp_context(monkeypatch):
+    from opscli.mcp import ops_credentials
+
+    async def unexpected_ensure(**kwargs):
+        raise AssertionError("stdio 模式不应调用 ensure_ops_credentials")
+
+    monkeypatch.setattr(ops_credentials, "get_current_api_key", lambda: None)
+    monkeypatch.setattr(ops_credentials, "get_current_auth_mode", lambda: None)
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", unexpected_ensure)
+
+    sid, jwt = asyncio.run(
+        ops_credentials.resolve_ops_upload_auth(
+            fallback=lambda: ("stdio-sid", "stdio-jwt"),
+        )
+    )
+
+    assert (sid, jwt) == ("stdio-sid", "stdio-jwt")
+
+
+def test_reauth_ops_upload_auth_sync_preserves_context_inside_running_loop(monkeypatch):
+    from opscli.mcp import ops_credentials
+    from opscli.mcp.context import get_current_api_key, mcp_request_ctx
+
+    observed = {}
+
+    async def fake_ensure(**kwargs):
+        observed["api_key"] = get_current_api_key()
+        observed["kwargs"] = kwargs
+        return ops_credentials.OpsCredentialBinding(
+            credential_scope="scope",
+            user_email="user@example.com",
+            session_id="reauth-sid",
+            jwt="reauth-jwt",
+        )
+
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", fake_ensure)
+
+    async def scenario():
+        token = mcp_request_ctx.set({"api_key": "ctx-key-in-loop"})
+        try:
+            return ops_credentials.reauth_ops_upload_auth_sync()
+        finally:
+            mcp_request_ctx.reset(token)
+
+    sid, jwt = asyncio.run(scenario())
+
+    assert (sid, jwt) == ("reauth-sid", "reauth-jwt")
+    assert observed["api_key"] == "ctx-key-in-loop"
+    assert observed["kwargs"] == {"require_jwt": True, "force_relogin": True}
+
+
+def test_resolve_ops_upload_auth_sync_works_in_remote_and_local_modes(monkeypatch):
+    from opscli.mcp import ops_credentials
+
+    async def fake_ensure(**kwargs):
+        assert kwargs["require_jwt"] is True
+        return ops_credentials.OpsCredentialBinding(
+            credential_scope="scope",
+            user_email="user@example.com",
+            session_id="sync-sid",
+            jwt="sync-jwt",
+        )
+
+    monkeypatch.setattr(ops_credentials, "ensure_ops_credentials", fake_ensure)
+    monkeypatch.setattr(ops_credentials, "get_current_api_key", lambda: None)
+    monkeypatch.setattr(ops_credentials, "get_current_auth_mode", lambda: None)
+    assert ops_credentials.resolve_ops_upload_auth_sync(
+        fallback=lambda: ("local-sid", "local-jwt"),
+    ) == ("local-sid", "local-jwt")
+
+    monkeypatch.setattr(ops_credentials, "get_current_api_key", lambda: "remote-key")
+    assert ops_credentials.resolve_ops_upload_auth_sync(
+        fallback=lambda: ("local-sid", "local-jwt"),
+    ) == ("sync-sid", "sync-jwt")

@@ -941,3 +941,42 @@ def test_manager_rotates_to_backup_account_after_quota_precheck(monkeypatch, tmp
     assert provider.successes[0][0].account_id == 2
     assert provider.successes[0][1]["tokensLeft"] == 50
     assert result.warnings == []
+
+
+def test_manager_sanitizes_token_fetch_upload_error_into_warning(monkeypatch, tmp_path: Path):
+    from opscli.auth.domain.exceptions import TokenFetchError
+
+    class FailingUploadClient:
+        enabled = True
+
+        def __init__(self, **kwargs):
+            pass
+
+        def upload(self, *args, **kwargs):
+            raise TokenFetchError("获取 ops JWT 失败: 401 Bearer secret-value", status_code=401)
+
+    monkeypatch.setattr(api_manager_module, "KeepaApiClient", DummyKeepaClient)
+    monkeypatch.setattr(api_manager_module, "FileUploadClient", FailingUploadClient)
+    manager = KeepaApiManager(
+        settings=KeepaSettings(output_dir=tmp_path, api_key="keepa-test-key", reserve_tokens=10),
+    )
+
+    result = _run(
+        manager.run(
+            KeepaScenarioRequest(
+                scenario="product",
+                site="US",
+                params={"asin": "B0088PUEPK"},
+                job_id="keepa-upload-token-401",
+                export_format="json",
+            )
+        )
+    )
+
+    assert result.row_count == 1
+    assert len(result.warnings) == 1
+    warning = result.warnings[0]
+    assert warning["stage"] == "file_upload"
+    assert warning["error"]["code"] == "TokenFetchError"
+    assert warning["error"]["status_code"] == 401
+    assert "secret-value" not in warning["error"]["message"]

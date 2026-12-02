@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import threading
+from collections.abc import Callable, Coroutine
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
+import threading
+from typing import Any
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from opscli.mcp.context import (
@@ -21,6 +26,9 @@ from opscli.mcp.tools.helpers import (
     _get_credential_dir,
     _get_isolated_credential_cache,
 )
+
+
+_logger = logging.getLogger("opscli.mcp.ops_credentials")
 
 
 class OpsCredentialBindingError(RuntimeError):
@@ -346,3 +354,110 @@ async def ensure_ops_credentials(
         runtime_auth=runtime_auth,
         refreshed=refreshed,
     )
+
+
+def _should_auto_resolve_ops_upload_auth(
+    provided_session: str | None,
+    provided_jwt: str | None,
+) -> bool:
+    """判断当前上下文是否应通过统一凭证绑定自动建立或换取 OPS 上传凭证。"""
+    if get_current_api_key():
+        return True
+    auth_mode = str(get_current_auth_mode() or "")
+    return auth_mode in {"apphub_viewer", "apphub_session", "internal"} and bool(
+        provided_session or provided_jwt
+    )
+
+
+async def resolve_ops_upload_auth(
+    *,
+    provided_session: str | None = None,
+    provided_jwt: str | None = None,
+    fallback: Callable[[], tuple[str | None, str | None]] | None = None,
+) -> tuple[str | None, str | None]:
+    """为导出上传解析可用的 OPS 凭证；远端异常时降级回退而不阻断主采集。"""
+    resolve_fallback = fallback or (lambda: _get_auth_pair("ops", provided_session, provided_jwt))
+    if not _should_auto_resolve_ops_upload_auth(provided_session, provided_jwt):
+        return resolve_fallback()
+    try:
+        binding = await ensure_ops_credentials(
+            provided_session=provided_session,
+            provided_jwt=provided_jwt,
+            require_jwt=True,
+        )
+        return binding.session_id, binding.jwt
+    except Exception as exc:  # noqa: BLE001 上传凭证获取失败时保留主采集流程
+        _logger.warning(
+            "[OPS-CREDENTIALS] resolve_upload_auth_fallback error_type=%s message=%s",
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+        return resolve_fallback()
+
+
+async def reauth_ops_upload_auth() -> tuple[str | None, str | None]:
+    """远端上传遇到 401/407 时强制重登并换取新的 OPS JWT。"""
+    if not get_current_api_key():
+        return None, None
+    try:
+        binding = await ensure_ops_credentials(
+            require_jwt=True,
+            force_relogin=True,
+        )
+        return binding.session_id, binding.jwt
+    except Exception as exc:  # noqa: BLE001 重登失败时返回空元组，保留原始上传错误
+        _logger.warning(
+            "[OPS-CREDENTIALS] reauth_upload_auth_failed error_type=%s message=%s",
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+        return None, None
+
+
+def _run_coro_preserving_context(
+    coro_factory: Callable[[], Coroutine[Any, Any, tuple[str | None, str | None]]],
+) -> tuple[str | None, str | None]:
+    """在同步路径执行协程；若当前线程已有事件循环，则复制上下文到独立线程运行。"""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro_factory())
+
+    ctx = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="opscli-ops-reauth") as executor:
+        future = executor.submit(ctx.run, asyncio.run, coro_factory())
+        return future.result()
+
+
+def resolve_ops_upload_auth_sync(
+    *,
+    provided_session: str | None = None,
+    provided_jwt: str | None = None,
+    fallback: Callable[[], tuple[str | None, str | None]] | None = None,
+) -> tuple[str | None, str | None]:
+    """同步解析上传用 OPS 凭证，供工作线程调用。"""
+    resolve_fallback = fallback or (lambda: _get_auth_pair("ops", provided_session, provided_jwt))
+    if not _should_auto_resolve_ops_upload_auth(provided_session, provided_jwt):
+        return resolve_fallback()
+    return _run_coro_preserving_context(
+        lambda: resolve_ops_upload_auth(
+            provided_session=provided_session,
+            provided_jwt=provided_jwt,
+            fallback=resolve_fallback,
+        )
+    )
+
+
+def reauth_ops_upload_auth_sync() -> tuple[str | None, str | None]:
+    """同步触发一次强刷 OPS 凭证，供 FileUploadClient 认证自愈使用。"""
+    if not get_current_api_key():
+        return None, None
+    try:
+        return _run_coro_preserving_context(reauth_ops_upload_auth)
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning(
+            "[OPS-CREDENTIALS] reauth_upload_auth_sync_failed error_type=%s message=%s",
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+        return None, None

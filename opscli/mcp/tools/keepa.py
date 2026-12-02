@@ -24,6 +24,7 @@ from opscli.keepa.api.scenarios import (
     telemetry_dimensions as _keepa_telemetry_dimensions,
 )
 from opscli.keepa.summary import KEEPA_SUMMARY_ROW_LIMIT, summarize_rows
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth
 from opscli.mcp.quota import get_quota_limiter
 from opscli.shared.collection_storage.result_cache import (
     CacheMode,
@@ -229,7 +230,14 @@ async def _keepa_run_impl(
             mark_cache_hit()
             return response
 
-        sid, jw = _get_auth_pair("ops", session_id, jwt)
+        if request.upload_export:
+            sid, jw = await resolve_ops_upload_auth(
+                provided_session=session_id,
+                provided_jwt=jwt,
+                fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+            )
+        else:
+            sid, jw = None, None
         manager_kwargs: dict[str, Any] = {"jwt": jw, "session_id": sid}
         if collection_submitter is not None:
             manager_kwargs["collection_submitter"] = collection_submitter

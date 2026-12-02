@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from opscli.mcp.ops_credentials import resolve_ops_upload_auth
 from opscli.shared.collection_storage.result_cache import (
     CacheMode,
     dataset_records,
@@ -149,7 +150,11 @@ async def _google_trends_run_impl(
             mark_cache_hit()
             return response
 
-        sid, jw = _get_auth_pair("ops", session_id, jwt)
+        sid, jw = await resolve_ops_upload_auth(
+            provided_session=session_id,
+            provided_jwt=jwt,
+            fallback=lambda: _get_auth_pair("ops", session_id, jwt),
+        )
         manager_kwargs: dict[str, Any] = {"jwt": jw, "session_id": sid}
         if collection_submitter is not None:
             manager_kwargs["collection_submitter"] = collection_submitter
