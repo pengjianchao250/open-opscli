@@ -279,6 +279,14 @@
       "tier": "internal",
       "reason": "新增 Skill，跨 AI 工具 Skill 同步，依赖本地各工具路径约定，暂不进入公开发版产物"
     },
+    "ops-todo": {
+      "source": true,
+      "wheel": true,
+      "binary": true,
+      "binary_full": true,
+      "tier": "internal",
+      "reason": "OPS 待办任务管理 Skill，支持企微组织架构受限选人、待办 CRUD、状态流转与标签检索"
+    },
     "ops-feed-task": {
       "source": false,
       "wheel": false,

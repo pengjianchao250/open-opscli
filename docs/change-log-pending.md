@@ -12785,3 +12785,19 @@ cli.md 新增的 TopN 示例（`--limit 3 --order-by order_qty:desc`）与 SKILL
 **回滚方式**：恢复此前风险提醒末句与 Skill 版本。
 ---
 
+## 2026-12-16 todo - 新增 opscli todo 模块、MCP 工具、ops-todo Skill 与企微组织受限选人
+
+**变更原因**：为 opscli 对接 auto-scheduler/calendar-schedule 在线待办全部能力，并在 CLI/MCP 受限通道强制按企微组织架构限制 `@`（负责人/关注人）范围，同时保留 Web 端原有全公司可选行为。
+**改动点**：
+1. 后端主工程（`auto-scheduler`）：`OauthSessionService::token` 支持追加 `client_type`，`CliAuthController` / `McpAuthController` 签发及 `AuthController::refresh` 保留 `client_type=cli`（同时修复 `CliAuthController` 调用 `setToken->getPayload` 导致的 Octane Factory 状态残留），`JwtAuthMiddleware` 注入 `auth_client_type`。
+2. 待办包（`vendor/aukey/calendar-schedule`）：新增 `TodoMentionScopeService`（复用现有企微三张表与 `sys_roles`，支持领导向下全子树/空壳向上至集团根前停止/部门级叶子横向互 `@`/全公司角色与邮箱白名单配置/fail-closed 兜底），改造 `TodoBusiness::searchUsers`、`TodoService`、`TodoController` 实现候选过滤与按角色增量强校验。
+3. `opscli` 新增 `opscli/todo/` 分层模块（17 个子命令，兼容业务码 `201` 与 `/Todo/*` 根路径及 `/api/v1/file/upload` 上传）、在 `opscli/cli.py` 注册懒加载、新增 `opscli/mcp/tools/todo.py`（11 个 MCP 工具）并接入 `server.py`、新增 `opscli/skills/templates/ops-todo/` 并登记到 `manifest.json`，补齐单测。
+**验证结果**：
+- `auto-scheduler`: `phpunit tests/Unit/OauthSessionServiceTest.php`（18/18 通过）
+- `calendar-schedule`: `phpunit tests/Feature/`（17/17 通过）
+- `opscli`: `pytest tests/todo/ tests/mcp/test_todo_tools.py tests/mcp/test_tool_catalog.py tests/skills/test_ops_todo_skill.py tests/skills/test_packaging.py tests/test_cli_lazy_loading.py` 全部通过，`uv run --no-sync opscli todo --help` 正常输出。
+**影响范围**：`opscli todo`、`todo_*` MCP 工具、`ops-todo` Skill，以及 CLI/MCP 通道访问 `/Todo/*` 的选人范围（Web 端保持不变）。
+**回滚方式**：从 `opscli/cli.py`、`opscli/mcp/server.py`、`manifest.json` 移除注册并删除 `opscli/todo/`、`ops-todo`；后端将 `TODO_MENTION_SCOPE_ENABLED=false` 即可关闭范围校验。
+---
+
+

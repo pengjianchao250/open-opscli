@@ -52,6 +52,7 @@ _SUBCOMMANDS: tuple[tuple[str, str, str], ...] = (
     ("skills", "opscli.skills.cli", "Skill 生命周期管理"),
     ("mcp", "opscli.mcp.cli", "MCP Server 管理"),
     ("baiyi", "opscli.baiyi.cli", "佰易产品数据查询"),
+    ("todo", "opscli.todo.cli", "待办任务管理（查询、创建、更新、状态流转与可指派成员检索）"),
 )
 
 _SUBCOMMAND_MAP: dict[str, tuple[str, str]] = {
