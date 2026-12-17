@@ -129,7 +129,9 @@ jobs:
     # 只要 build_wheels 未被整体取消即触发发布（允许个别平台 runner 获取失败）
     # twine 使用 --skip-existing，ubuntu 等平台恢复后重跑可自动补充 wheel
     if: ${{ !cancelled() && needs.build_wheels.result != 'cancelled' }}
-    runs-on: macos-latest
+    # 切回 ubuntu-22.04：仅执行产物下载与 twine 上传，无需 macOS；
+    # 规避 macOS arm64 托管 runner 容量受限导致的长时间排队与获取失败（v0.0.150 发版失败次因）
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Download all wheel artifacts
